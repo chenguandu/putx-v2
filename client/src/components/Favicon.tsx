@@ -25,27 +25,54 @@ function hostOf(url: string) {
   }
 }
 
-/** 网站图标：优先后端 favicon，缺失时按 URL 派生，失败回退首字母占位块 */
-export default function Favicon({ name, url, favicon }: { name: string; url: string; favicon: string }) {
-  const [failed, setFailed] = useState(false);
-  const src = favicon || `https://www.google.com/s2/favicons?domain=${hostOf(url)}&sz=64`;
-
-  if (failed || !src) {
-    return (
-      <span
-        className={`${hashColor(name)} flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-lg font-bold text-white`}
-      >
-        {name[0]?.toUpperCase()}
-      </span>
-    );
+function originOf(url: string) {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return '';
   }
+}
+
+function LetterBlock({ name }: { name: string }) {
+  return (
+    <span
+      className={`${hashColor(name)} flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-lg font-bold text-white`}
+    >
+      {name[0]?.toUpperCase()}
+    </span>
+  );
+}
+
+/**
+ * 网站图标三级回退（v6.1）：
+ * ① 存储图标（手动或默认 {站点}/favicon.ico）
+ * ② 加载失败 → Google s2 自动生成
+ * ③ 再失败 → 首字母彩色块
+ */
+export default function Favicon({ name, url, favicon }: { name: string; url: string; favicon: string }) {
+  const [stage, setStage] = useState(0); // 0=存储图标, 1=Google s2, 2=字母块
+
+  if (stage >= 2) {
+    return <LetterBlock name={name} />;
+  }
+
+  const origin = originOf(url);
+  const sources = [
+    favicon || (origin ? `${origin}/favicon.ico` : ''),
+    `https://www.google.com/s2/favicons?domain=${hostOf(url)}&sz=64`,
+  ];
+  const src = sources[stage];
+  if (!src) {
+    return <LetterBlock name={name} />;
+  }
+
   return (
     <img
       src={src}
       alt=""
       loading="lazy"
       className="h-10 w-10 shrink-0 rounded-lg object-contain"
-      onError={() => setFailed(true)}
+      onError={() => setStage((s) => s + 1)}
     />
   );
 }

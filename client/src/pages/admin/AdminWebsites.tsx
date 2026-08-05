@@ -10,6 +10,7 @@ interface FormState {
   url: string;
   categoryId: number | '';
   description: string;
+  favicon: string;
   isPublic: boolean;
   visibleUserIds: number[];
 }
@@ -19,6 +20,7 @@ const EMPTY: FormState = {
   url: '',
   categoryId: '',
   description: '',
+  favicon: '',
   isPublic: false,
   visibleUserIds: [],
 };
@@ -42,7 +44,8 @@ export default function AdminWebsites() {
     api
       .getWebsites({
         sort: 'createdAt',
-        mine: isAdmin ? undefined : 1, // 普通用户后台仅查看自己添加的网站
+        mine: isAdmin ? undefined : 1, // 普通用户后台仅查看自己添加的网站（含停用）
+        includeDisabled: isAdmin ? 1 : undefined, // 管理员后台含停用网站
         ownerId: ownerFilter === '' ? undefined : ownerFilter,
       })
       .then((res) => setWebsites(res.data))
@@ -78,6 +81,7 @@ export default function AdminWebsites() {
       url: w.url,
       categoryId: w.categoryId ?? '',
       description: w.description ?? '',
+      favicon: w.favicon ?? '',
       isPublic: w.isPublic === 1,
       visibleUserIds: w.visibleUserIds ?? [],
     });
@@ -99,6 +103,7 @@ export default function AdminWebsites() {
         url: form.url.trim(),
         categoryId: form.categoryId === '' ? null : Number(form.categoryId),
         description: form.description.trim() || undefined,
+        favicon: form.favicon.trim() || undefined,
         isPublic: form.isPublic,
         visibleUserIds: form.visibleUserIds,
       };
@@ -128,6 +133,16 @@ export default function AdminWebsites() {
       toast(err?.message || '删除失败', 'error');
     }
     setConfirmId(null);
+  };
+
+  const toggleEnabled = async (w: Website) => {
+    try {
+      await api.updateWebsite(w.id, { isEnabled: w.isEnabled ? false : true });
+      toast(w.isEnabled ? `已停用：${w.name}` : `已启用：${w.name}`);
+      load();
+    } catch (err: any) {
+      toast(err?.message || '操作失败', 'error');
+    }
   };
 
   const visBadge = (w: Website) => {
@@ -179,6 +194,7 @@ export default function AdminWebsites() {
               <th className="px-4 py-3">分类</th>
               <th className="px-4 py-3">所有者</th>
               <th className="px-4 py-3">可见性</th>
+              <th className="px-4 py-3">状态</th>
               <th className="px-4 py-3">👁 次数</th>
               <th className="px-4 py-3 text-right">操作</th>
             </tr>
@@ -199,6 +215,19 @@ export default function AdminWebsites() {
                 </td>
                 <td className="px-4 py-3">{w.ownerName ?? '—'}</td>
                 <td className="px-4 py-3">{visBadge(w)}</td>
+                <td className="px-4 py-3">
+                  <button
+                    onClick={() => toggleEnabled(w)}
+                    className={`rounded-full px-2 py-0.5 text-xs transition ${
+                      w.isEnabled
+                        ? 'bg-emerald-50 text-emerald-600 hover:bg-emerald-100 dark:bg-emerald-900/40 dark:text-emerald-300'
+                        : 'bg-gray-200 text-gray-500 hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-400'
+                    }`}
+                    title={w.isEnabled ? '点击停用' : '点击启用'}
+                  >
+                    {w.isEnabled ? '● 启用' : '○ 停用'}
+                  </button>
+                </td>
                 <td className="px-4 py-3 text-gray-400">{w.visitCount}</td>
                 <td className="px-4 py-3 text-right">
                   <button onClick={() => openEdit(w)} className="mr-2 text-indigo-500 hover:underline">
@@ -212,7 +241,7 @@ export default function AdminWebsites() {
             ))}
             {websites.length === 0 && (
               <tr>
-                <td colSpan={7} className="px-4 py-10 text-center text-gray-400">
+                <td colSpan={8} className="px-4 py-10 text-center text-gray-400">
                   暂无网站，点击右上角「新增网站」
                 </td>
               </tr>
@@ -253,6 +282,12 @@ export default function AdminWebsites() {
             value={form.description}
             onChange={(e) => setForm({ ...form, description: e.target.value })}
             placeholder="备注（可选）"
+            className={inputCls}
+          />
+          <input
+            value={form.favicon}
+            onChange={(e) => setForm({ ...form, favicon: e.target.value })}
+            placeholder="图标地址（留空默认 站点/favicon.ico，可填 http(s) 链接）"
             className={inputCls}
           />
 

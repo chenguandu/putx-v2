@@ -74,6 +74,13 @@ if (!userColsV2.includes('token_version')) {
   console.log('✓ [migration] users.token_version 已新增（v5.7 踢下线支持）');
 }
 
+// v5 → v6.0：websites.is_enabled（启用/停用）
+const webColsV6 = db.prepare('PRAGMA table_info(websites)').all().map((c) => c.name);
+if (!webColsV6.includes('is_enabled')) {
+  db.exec('ALTER TABLE websites ADD COLUMN is_enabled INTEGER NOT NULL DEFAULT 1;');
+  console.log('✓ [migration] websites.is_enabled 已新增（v6.0 启用/停用支持）');
+}
+
 // 种子数据：仅当分类表与网站表均为空时导入（幂等）
 const catCount = db.prepare('SELECT COUNT(*) AS c FROM categories').get().c;
 const webCount = db.prepare('SELECT COUNT(*) AS c FROM websites').get().c;

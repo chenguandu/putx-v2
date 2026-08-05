@@ -1,0 +1,11 @@
+# Docker Compose 构建上下文排除项（root context）
+node_modules
+**/node_modules
+client/dist
+client/dist-extension
+server/data
+data
+release
+.git
+*.log
+**/*.log

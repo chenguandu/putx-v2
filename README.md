@@ -56,6 +56,43 @@ npm run dev
 
 打开 http://localhost:5173 → 首次访问创建管理员账号 → 开始使用。
 
+## Docker 部署（前端 + 后端镜像）
+
+### 一键打包（三包：前端镜像 + 后端镜像 + 扩展 zip）
+
+```bash
+# Windows
+scripts\build-all.bat
+# Linux/macOS
+bash scripts/build-all.sh
+```
+
+### 单独构建与启动
+
+```bash
+# 构建镜像（前端 putx/frontend + 后端 putx/backend）
+docker compose build
+
+# 启动（前端 :80，/api 自动代理到后端）
+docker compose up -d
+```
+
+- **首次使用**：打开 `http://localhost` 创建管理员账号
+- **日志**：两服务统一 `json-file` 驱动，**3 个文件 × 100MB** 自动轮转（`docker compose logs -f backend/frontend`）
+- **数据**：SQLite 持久化于 `./data/`（容器重建不丢失）
+- **环境变量**：`cp .env.example .env` 后修改 `JWT_SECRET`（生产必须）
+- **扩展安装**：`chrome://extensions` → 开发者模式 → 将 `release/PutX-extension.zip` 拖入页面（或解压后「加载已解压的扩展程序」），扩展设置页改后端地址为部署域名
+
+### 国内网络镜像加速（Docker Hub 不可达时）
+
+实测可用镜像源：`dockerproxy.net`、`docker.1ms.run`。在 Docker Desktop → Settings → Docker Engine 添加：
+
+```json
+{ "registry-mirrors": ["https://dockerproxy.net", "https://docker.1ms.run"] }
+```
+
+保存并重启 Docker Desktop 后，`docker compose build` 即可正常拉取基础镜像。
+
 ## Chrome 扩展（新标签页，共用后端）
 
 1. **构建**：`cd client && npm run build:extension`（产物在 `client/dist-extension/`）

@@ -881,6 +881,105 @@ test('TC-O-04 踢下线不影响其他用户 + 不能踢自己', async () => {
   assert.equal(self.body.code, 40303);
 });
 
+test('TC-W-17 停用网站：展示隐藏，管理视图可见', async () => {
+  const res = await request(app)
+    .put(`/api/websites/${alicePrivateId}`)
+    .set('Authorization', `Bearer ${aliceToken}`)
+    .send({ isEnabled: false });
+  assert.equal(res.status, 200);
+  assert.equal(res.body.data.isEnabled, 0);
+
+  // 游客展示不显示
+  const anon = (await request(app).get('/api/websites')).body.data;
+  assert.ok(!anon.some((w) => w.id === alicePrivateId));
+  // 普通用户展示不显示
+  const bobView = (await request(app).get('/api/websites').set('Authorization', `Bearer ${bobToken}`)).body.data;
+  assert.ok(!bobView.some((w) => w.id === alicePrivateId));
+  // 管理员 includeDisabled=1 可见
+  const adminAll = (await request(app)
+    .get('/api/websites')
+    .set('Authorization', `Bearer ${token}`)
+    .query({ includeDisabled: 1 })).body.data;
+  assert.ok(adminAll.some((w) => w.id === alicePrivateId && w.isEnabled === 0));
+  // 本人管理视图（mine=1）可见
+  const mineView = (await request(app)
+    .get('/api/websites')
+    .set('Authorization', `Bearer ${aliceToken}`)
+    .query({ mine: 1 })).body.data;
+  assert.ok(mineView.some((w) => w.id === alicePrivateId));
+});
+
+test('TC-W-18 启用后恢复显示', async () => {
+  await request(app)
+    .put(`/api/websites/${alicePrivateId}`)
+    .set('Authorization', `Bearer ${aliceToken}`)
+    .send({ isEnabled: true });
+  const anon = (await request(app).get('/api/websites')).body.data;
+  assert.ok(anon.some((w) => w.id === alicePrivateId));
+});
+
+test('TC-W-19 非管理员 includeDisabled → 403', async () => {
+  const res = await request(app)
+    .get('/api/websites')
+    .set('Authorization', `Bearer ${bobToken}`)
+    .query({ includeDisabled: 1 });
+  assert.equal(res.status, 403);
+  assert.equal(res.body.code, 40301);
+});
+
+test('TC-W-20 重排含停用网站 → 400', async () => {
+  // 停用 bob 可见的共享网站
+  await request(app)
+    .put(`/api/websites/${sharedId}`)
+    .set('Authorization', `Bearer ${aliceToken}`)
+    .send({ isEnabled: false });
+  const visible = (await request(app)
+    .get('/api/websites')
+    .set('Authorization', `Bearer ${bobToken}`)
+    .query({ sort: 'manual' })).body.data.map((w) => w.id);
+  const res = await request(app)
+    .post('/api/websites/reorder')
+    .set('Authorization', `Bearer ${bobToken}`)
+    .send({ orderedIds: [...visible, sharedId] });
+  assert.equal(res.status, 400);
+  // 恢复启用，避免影响后续用例
+  await request(app)
+    .put(`/api/websites/${sharedId}`)
+    .set('Authorization', `Bearer ${aliceToken}`)
+    .send({ isEnabled: true });
+});
+
+test('TC-W-21 默认图标 = 站点根 /favicon.ico', async () => {
+  const created = await request(app)
+    .post('/api/websites')
+    .set('Authorization', `Bearer ${aliceToken}`)
+    .send({ name: '默认图标站', url: 'https://favicon-default.example.com' });
+  assert.equal(created.status, 200);
+  assert.equal(created.body.data.favicon, 'https://favicon-default.example.com/favicon.ico');
+});
+
+test('TC-W-22 手动图标地址保存', async () => {
+  const created = await request(app)
+    .post('/api/websites')
+    .set('Authorization', `Bearer ${aliceToken}`)
+    .send({
+      name: '手动图标站',
+      url: 'https://manual-fav.example.com',
+      favicon: 'https://cdn.example.com/icon.png',
+    });
+  assert.equal(created.status, 200);
+  assert.equal(created.body.data.favicon, 'https://cdn.example.com/icon.png');
+});
+
+test('TC-W-23 非法图标地址 → 400', async () => {
+  const res = await request(app)
+    .post('/api/websites')
+    .set('Authorization', `Bearer ${aliceToken}`)
+    .send({ name: '坏图标站', url: 'https://bad-fav.example.com', favicon: 'not-a-url' });
+  assert.equal(res.status, 400);
+  assert.equal(res.body.code, 40000);
+});
+
 test('TC-U-08 删除用户：私有网站删除、公开网站转移给管理员', async () => {
   // alice 为 id=2（admin=1, alice=2, bob=3）；其名下：alicePrivateId(公开) + sharedId(私有) + hiddenId(私有)
   const del = await request(app).delete('/api/users/2').set('Authorization', `Bearer ${token}`);

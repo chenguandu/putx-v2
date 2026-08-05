@@ -14,6 +14,7 @@ export interface Website {
   ownerId: number | null;
   ownerName: string | null;
   isPublic: number;
+  isEnabled: number;
   visibleUserIds: number[];
   createdAt: string;
   updatedAt: string;

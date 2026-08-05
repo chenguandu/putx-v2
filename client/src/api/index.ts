@@ -61,6 +61,7 @@ export const getWebsites = (params?: {
   sort?: SortType;
   ownerId?: number;
   mine?: number;
+  includeDisabled?: number;
 }) => get<Website[]>('/websites', params);
 
 export const createWebsite = (data: {
@@ -68,6 +69,7 @@ export const createWebsite = (data: {
   url: string;
   categoryId?: number | null;
   description?: string;
+  favicon?: string;
   isPublic?: boolean;
   visibleUserIds?: number[];
 }) => post<Website>('/websites', data);
@@ -79,7 +81,9 @@ export const updateWebsite = (
     url: string;
     categoryId: number | null;
     description: string;
+    favicon: string;
     isPublic: boolean;
+    isEnabled: boolean;
     visibleUserIds: number[];
   }>
 ) => put<Website>(`/websites/${id}`, data);
