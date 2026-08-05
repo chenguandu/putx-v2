@@ -1,5 +1,15 @@
 import { http } from './http';
-import type { ApiResponse, Admin, AuthStatus, Category, Role, SortType, User, Website } from '../types';
+import type {
+  ApiResponse,
+  Admin,
+  AuthStatus,
+  Category,
+  OnlineUser,
+  Role,
+  SortType,
+  User,
+  Website,
+} from '../types';
 
 // 类型化请求助手：响应拦截器已解包 AxiosResponse → ApiResponse，此处对齐类型
 const get = <T>(url: string, params?: object) =>
@@ -38,6 +48,11 @@ export const updateUser = (
 ) => put<User>(`/users/${id}`, data);
 
 export const deleteUser = (id: number) => del<null>(`/users/${id}`);
+
+// 在线状态（🔒 管理员）
+export const getOnlineUsers = () => get<OnlineUser[]>('/users/online');
+
+export const kickUser = (id: number) => post<null>(`/users/${id}/kick`);
 
 // ===== 网站模块 =====
 export const getWebsites = (params?: {

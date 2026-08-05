@@ -826,6 +826,61 @@ test('TC-C-08 重排含不存在分类 → 404', async () => {
   assert.equal(res.body.code, 40400);
 });
 
+test('TC-O-01 非管理员访问在线列表 → 403', async () => {
+  const res = await request(app)
+    .get('/api/users/online')
+    .set('Authorization', `Bearer ${bobToken}`);
+  assert.equal(res.status, 403);
+  assert.equal(res.body.code, 40301);
+});
+
+test('TC-O-02 活跃用户出现在在线列表', async () => {
+  // 触发活跃上报
+  await request(app).get('/api/auth/me').set('Authorization', `Bearer ${aliceToken}`);
+  await request(app).get('/api/auth/me').set('Authorization', `Bearer ${bobToken}`);
+  const res = await request(app)
+    .get('/api/users/online')
+    .set('Authorization', `Bearer ${token}`);
+  assert.equal(res.status, 200);
+  const names = res.body.data.map((u) => u.username);
+  assert.ok(names.includes('alice'));
+  assert.ok(names.includes('bob'));
+  assert.ok(names.includes('admin'));
+});
+
+test('TC-O-03 踢下线：旧 token 立即失效，重新登录恢复', async () => {
+  const alice = (await request(app).get('/api/users').set('Authorization', `Bearer ${token}`)).body.data.find(
+    (u) => u.username === 'alice'
+  );
+  const kick = await request(app)
+    .post(`/api/users/${alice.id}/kick`)
+    .set('Authorization', `Bearer ${token}`);
+  assert.equal(kick.status, 200);
+
+  // 旧 token 立即失效
+  const me = await request(app).get('/api/auth/me').set('Authorization', `Bearer ${aliceToken}`);
+  assert.equal(me.status, 401);
+  assert.equal(me.body.code, 40100);
+
+  // 重新登录恢复
+  const relogin = await request(app)
+    .post('/api/auth/login')
+    .send({ username: 'alice', password: 'pass123456' });
+  assert.equal(relogin.status, 200);
+  aliceToken = relogin.body.data.token;
+  const me2 = await request(app).get('/api/auth/me').set('Authorization', `Bearer ${aliceToken}`);
+  assert.equal(me2.status, 200);
+});
+
+test('TC-O-04 踢下线不影响其他用户 + 不能踢自己', async () => {
+  const bobMe = await request(app).get('/api/auth/me').set('Authorization', `Bearer ${bobToken}`);
+  assert.equal(bobMe.status, 200, 'bob 会话不受影响');
+
+  const self = await request(app).post('/api/users/1/kick').set('Authorization', `Bearer ${token}`);
+  assert.equal(self.status, 403);
+  assert.equal(self.body.code, 40303);
+});
+
 test('TC-U-08 删除用户：私有网站删除、公开网站转移给管理员', async () => {
   // alice 为 id=2（admin=1, alice=2, bob=3）；其名下：alicePrivateId(公开) + sharedId(私有) + hiddenId(私有)
   const del = await request(app).delete('/api/users/2').set('Authorization', `Bearer ${token}`);

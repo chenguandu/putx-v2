@@ -27,9 +27,16 @@ export function computeLockMinutes(failed) {
 }
 
 function signToken(user) {
-  return jwt.sign({ id: user.id, username: user.username, role: user.role }, JWT_SECRET, {
-    expiresIn: TOKEN_TTL,
-  });
+  return jwt.sign(
+    {
+      id: user.id,
+      username: user.username,
+      role: user.role,
+      v: user.token_version ?? 0, // 踢下线版本号（v5.7）
+    },
+    JWT_SECRET,
+    { expiresIn: TOKEN_TTL }
+  );
 }
 
 function userRow(user) {
@@ -51,7 +58,9 @@ router.post('/setup', (req, res) => {
     .prepare("INSERT INTO users (username, password_hash, role) VALUES (?, ?, 'admin')")
     .run(username.trim(), hash);
   const user = db
-    .prepare('SELECT id, username, role, created_at AS createdAt FROM users WHERE id = ?')
+    .prepare(
+      'SELECT id, username, role, token_version AS token_version, created_at AS createdAt FROM users WHERE id = ?'
+    )
     .get(info.lastInsertRowid);
 
   res.json({ code: 0, message: 'ok', data: { token: signToken(user), admin: userRow(user) } });
@@ -94,7 +103,7 @@ router.post('/login', (req, res) => {
 
   const user = db
     .prepare(
-      'SELECT id, username, password_hash, role, is_active AS isActive, created_at AS createdAt FROM users WHERE username = ?'
+      'SELECT id, username, password_hash, role, is_active AS isActive, token_version AS token_version, created_at AS createdAt FROM users WHERE username = ?'
     )
     .get(name);
 

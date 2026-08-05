@@ -50,9 +50,14 @@ export default function AdminLayout() {
             🗂️ 分类管理
           </NavLink>
           {role === 'admin' && (
-            <NavLink to="/admin/users" className={navCls}>
-              👥 用户管理
-            </NavLink>
+            <>
+              <NavLink to="/admin/users" className={navCls}>
+                👥 用户管理
+              </NavLink>
+              <NavLink to="/admin/online" className={navCls}>
+                🟢 在线状态
+              </NavLink>
+            </>
           )}
           <NavLink to="/" className={navCls}>
             🏠 返回前台

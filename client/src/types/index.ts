@@ -45,6 +45,13 @@ export interface User {
   createdAt?: string;
 }
 
+export interface OnlineUser {
+  userId: number;
+  username: string;
+  lastActiveAt: string;
+  activeSeconds: number;
+}
+
 export type SortType = 'visit' | 'name' | 'createdAt' | 'manual';
 
 export interface ApiResponse<T> {

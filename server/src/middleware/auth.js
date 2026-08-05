@@ -2,10 +2,13 @@ import jwt from 'jsonwebtoken';
 import { db } from '../db.js';
 import { ApiError } from '../utils/errors.js';
 import { JWT_SECRET } from '../config.js';
+import { touchOnline } from '../online.js';
 
 function loadUser(payload) {
   return db
-    .prepare('SELECT id, username, role, is_active AS isActive FROM users WHERE id = ?')
+    .prepare(
+      'SELECT id, username, role, is_active AS isActive, token_version AS token_version FROM users WHERE id = ?'
+    )
     .get(payload?.id);
 }
 
@@ -21,7 +24,12 @@ export function requireAuth(req, _res, next) {
     const user = loadUser(payload);
     if (!user) return next(new ApiError(401, 40100, '未登录或登录已过期'));
     if (!user.isActive) return next(new ApiError(401, 40102, '账号已被禁用'));
+    // 踢下线校验：token 携带的版本号必须与当前一致（存量 token 无 v 按 0 处理，兼容升级）
+    if ((payload.v ?? 0) !== user.token_version) {
+      return next(new ApiError(401, 40100, '未登录或登录已过期'));
+    }
     req.user = user;
+    touchOnline(user);
     next();
   } catch {
     next(new ApiError(401, 40100, '未登录或登录已过期'));
@@ -44,7 +52,10 @@ export function optionalAuth(req, _res, next) {
     try {
       const payload = jwt.verify(token, JWT_SECRET);
       const user = loadUser(payload);
-      if (user && user.isActive) req.user = user;
+      if (user && user.isActive && (payload.v ?? 0) === user.token_version) {
+        req.user = user;
+        touchOnline(user);
+      }
     } catch {
       /* 无效 token 视为匿名 */
     }

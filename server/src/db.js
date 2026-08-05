@@ -67,6 +67,13 @@ if (!webCols.includes('owner_id')) {
   db.exec('CREATE INDEX IF NOT EXISTS idx_websites_owner ON websites(owner_id);');
 }
 
+// v5 → v5.7：users.token_version（踢下线支持）
+const userColsV2 = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
+if (!userColsV2.includes('token_version')) {
+  db.exec('ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0;');
+  console.log('✓ [migration] users.token_version 已新增（v5.7 踢下线支持）');
+}
+
 // 种子数据：仅当分类表与网站表均为空时导入（幂等）
 const catCount = db.prepare('SELECT COUNT(*) AS c FROM categories').get().c;
 const webCount = db.prepare('SELECT COUNT(*) AS c FROM websites').get().c;

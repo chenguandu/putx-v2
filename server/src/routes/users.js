@@ -4,6 +4,7 @@ import { db } from '../db.js';
 import { requireAuth, requireAdmin } from '../middleware/auth.js';
 import { ApiError } from '../utils/errors.js';
 import { assertAuthPayload } from '../utils/validators.js';
+import { listOnline, removeOnline } from '../online.js';
 
 const router = Router();
 
@@ -11,6 +12,24 @@ const SELECT_USER = (extra = '') => `
   SELECT u.id, u.username, u.role, u.is_active AS isActive, u.created_at AS createdAt,
          (SELECT COUNT(*) FROM websites w WHERE w.owner_id = u.id) AS websiteCount
   FROM users u ${extra}`;
+
+// ===== 在线用户列表（🔒 仅 admin） =====
+router.get('/online', requireAuth, requireAdmin, (_req, res) => {
+  res.json({ code: 0, message: 'ok', data: listOnline() });
+});
+
+// ===== 踢下线（🔒 仅 admin；token 版本 +1 使已签发 token 立即失效） =====
+router.post('/:id/kick', requireAuth, requireAdmin, (req, res) => {
+  const id = Number(req.params.id);
+  if (id === req.user.id) {
+    throw new ApiError(403, 40303, '不能踢自己下线');
+  }
+  const target = db.prepare('SELECT id FROM users WHERE id = ?').get(id);
+  if (!target) throw new ApiError(404, 40400, '用户不存在');
+  db.prepare('UPDATE users SET token_version = token_version + 1 WHERE id = ?').run(id);
+  removeOnline(id);
+  res.json({ code: 0, message: 'ok', data: null });
+});
 
 // ===== 用户列表（🔒 仅 admin，完整字段） =====
 router.get('/', requireAuth, requireAdmin, (_req, res) => {
