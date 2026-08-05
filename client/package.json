@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
-    "build:extension": "vite build --config vite.extension.config.ts && node extension/gen-icons.mjs",
+    "build:extension": "vite build --config vite.extension.config.ts",
     "preview": "vite preview"
   },
   "dependencies": {
