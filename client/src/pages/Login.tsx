@@ -53,6 +53,8 @@ export default function Login() {
     try {
       const res = await api.login(username, password);
       localStorage.setItem('token', res.data.token);
+      localStorage.setItem('role', res.data.admin.role);
+      localStorage.setItem('userId', String(res.data.admin.id));
       navigate(params.get('from') || '/admin', { replace: true });
     } catch (err: any) {
       if (err?.code === 42901 && err?.data?.lockedUntil) {

@@ -15,6 +15,7 @@ const navCls = ({ isActive }: { isActive: boolean }) =>
  */
 export default function AdminLayout() {
   const token = localStorage.getItem('token');
+  const role = localStorage.getItem('role');
   const navigate = useNavigate();
 
   if (!token) {
@@ -28,6 +29,8 @@ export default function AdminLayout() {
       /* 忽略：无状态登出 */
     }
     localStorage.removeItem('token');
+    localStorage.removeItem('role');
+    localStorage.removeItem('userId');
     toast('已退出登录');
     navigate('/login', { replace: true });
   };
@@ -46,6 +49,11 @@ export default function AdminLayout() {
           <NavLink to="/admin/categories" className={navCls}>
             🗂️ 分类管理
           </NavLink>
+          {role === 'admin' && (
+            <NavLink to="/admin/users" className={navCls}>
+              👥 用户管理
+            </NavLink>
+          )}
           <NavLink to="/" className={navCls}>
             🏠 返回前台
           </NavLink>

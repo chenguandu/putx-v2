@@ -44,7 +44,7 @@ test('TC-A-01 setup 成功（含 TC-S-01 密码哈希校验）', async () => {
   assert.ok(res.body.data.token, '应返回 token（自动登录）');
   assert.equal(res.body.data.admin.username, 'admin');
 
-  const row = db.prepare('SELECT password_hash FROM admins').get();
+  const row = db.prepare('SELECT password_hash FROM users').get();
   assert.match(row.password_hash, /^\$2[aby]\$/, '密码应为 bcrypt 哈希');
   assert.ok(!row.password_hash.includes('admin123'), '密码不能明文存储');
 });
@@ -275,8 +275,10 @@ test('TC-R-01 未登录 reorder → 401', async () => {
   assert.equal(res.body.code, 40100);
 });
 
-test('TC-R-02 全局重排成功且持久化', async () => {
-  const before = (await request(app).get('/api/websites')).body.data.map((w) => w.id);
+test('TC-R-02 全局重排成功且持久化（按用户）', async () => {
+  const before = (await request(app)
+    .get('/api/websites')
+    .set('Authorization', `Bearer ${token}`)).body.data.map((w) => w.id);
   const order = [...before].reverse();
   const res = await request(app)
     .post('/api/websites/reorder')
@@ -285,16 +287,19 @@ test('TC-R-02 全局重排成功且持久化', async () => {
   assert.equal(res.status, 200);
   assert.equal(res.body.data.updated, order.length);
 
-  const after = (await request(app).get('/api/websites').query({ sort: 'manual' })).body.data.map(
-    (w) => w.id
-  );
+  const after = (await request(app)
+    .get('/api/websites')
+    .set('Authorization', `Bearer ${token}`)
+    .query({ sort: 'manual' })).body.data.map((w) => w.id);
   assert.deepEqual(after, order);
 });
 
 test('TC-R-03 分类内重排不影响其他分类与全局顺序', async () => {
-  const cat1Before = (await request(app).get('/api/websites').query({ categoryId: 1 })).body.data.map(
-    (w) => w.id
-  );
+  const auth = { Authorization: `Bearer ${token}` };
+  const cat1Before = (await request(app)
+    .get('/api/websites')
+    .set(auth)
+    .query({ categoryId: 1 })).body.data.map((w) => w.id);
   assert.ok(cat1Before.length >= 3);
   const order = [...cat1Before].reverse();
 
@@ -305,27 +310,32 @@ test('TC-R-03 分类内重排不影响其他分类与全局顺序', async () => 
   assert.equal(res.status, 200);
 
   // 分类 1 视图顺序变化
-  const after1 = (await request(app).get('/api/websites').query({ categoryId: 1, sort: 'manual' })).body.data.map(
-    (w) => w.id
-  );
+  const after1 = (await request(app)
+    .get('/api/websites')
+    .set(auth)
+    .query({ categoryId: 1, sort: 'manual' })).body.data.map((w) => w.id);
   assert.deepEqual(after1, order);
 
   // 分类 2 顺序不受影响
-  const cat2Before = (await request(app).get('/api/websites').query({ categoryId: 2 })).body.data.map(
-    (w) => w.id
-  );
-  const cat2After = (await request(app).get('/api/websites').query({ categoryId: 2 })).body.data.map(
-    (w) => w.id
-  );
+  const cat2Before = (await request(app)
+    .get('/api/websites')
+    .set(auth)
+    .query({ categoryId: 2 })).body.data.map((w) => w.id);
+  const cat2After = (await request(app)
+    .get('/api/websites')
+    .set(auth)
+    .query({ categoryId: 2 })).body.data.map((w) => w.id);
   assert.deepEqual(cat2After, cat2Before);
 
   // 全局视图顺序不受影响
-  const globalBefore = (await request(app).get('/api/websites').query({ sort: 'manual' })).body.data.map(
-    (w) => w.id
-  );
-  const globalAfter = (await request(app).get('/api/websites').query({ sort: 'manual' })).body.data.map(
-    (w) => w.id
-  );
+  const globalBefore = (await request(app)
+    .get('/api/websites')
+    .set(auth)
+    .query({ sort: 'manual' })).body.data.map((w) => w.id);
+  const globalAfter = (await request(app)
+    .get('/api/websites')
+    .set(auth)
+    .query({ sort: 'manual' })).body.data.map((w) => w.id);
   assert.deepEqual(globalAfter, globalBefore);
 });
 
@@ -372,16 +382,18 @@ test('TC-R-07 分类内重排含非本分类 id → 400', async () => {
   assert.equal(res.body.code, 40000);
 });
 
-test('TC-R-08 重排结果持久化（直接重读数据库文件验证）', async () => {
+test('TC-R-08 重排结果持久化（直接重读数据库验证用户排序表）', async () => {
   const { DatabaseSync } = await import('node:sqlite');
   const reopen = new DatabaseSync(process.env.DB_PATH);
+  const admin = reopen.prepare("SELECT id FROM users WHERE username = 'admin'").get();
   const onDisk = reopen
-    .prepare('SELECT id FROM websites ORDER BY global_order ASC, id ASC')
-    .all()
-    .map((r) => r.id);
-  const viaApi = (await request(app).get('/api/websites').query({ sort: 'manual' })).body.data.map(
-    (w) => w.id
-  );
+    .prepare('SELECT website_id FROM user_website_orders WHERE user_id = ? ORDER BY global_order ASC')
+    .all(admin.id)
+    .map((r) => r.website_id);
+  const viaApi = (await request(app)
+    .get('/api/websites')
+    .set('Authorization', `Bearer ${token}`)
+    .query({ sort: 'manual' })).body.data.map((w) => w.id);
   assert.deepEqual(viaApi, onDisk);
   reopen.close();
 });
@@ -393,7 +405,10 @@ test('TC-R-09 新增网站位于手动排序末尾', async () => {
     .send({ name: '排序尾站', url: 'https://tail.example.com' });
   const newId = created.body.data.id;
 
-  const list = (await request(app).get('/api/websites').query({ sort: 'manual' })).body.data;
+  const list = (await request(app)
+    .get('/api/websites')
+    .set('Authorization', `Bearer ${token}`)
+    .query({ sort: 'manual' })).body.data;
   assert.equal(list[list.length - 1].id, newId);
   assert.equal(list[list.length - 1].globalOrder, list.length);
 });
@@ -498,6 +513,331 @@ test('TC-L-06 失败响应附带剩余次数提示（防枚举延续）', async 
   assert.equal(r2.body.data.remainingAttempts, null);
 });
 
+// ========== U+V. 用户管理 & 网站可见性（v5.0） ==========
+let aliceToken = '';
+let bobToken = '';
+let bobId = 0;
+let alicePrivateId = 0;
+let sharedId = 0;
+let hiddenId = 0;
+
+test('TC-U-01 管理员创建用户 alice / bob', async () => {
+  for (const uname of ['alice', 'bob']) {
+    const res = await request(app)
+      .post('/api/users')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ username: uname, password: 'pass123456' });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.data.role, 'user');
+  }
+  const loginA = await request(app)
+    .post('/api/auth/login')
+    .send({ username: 'alice', password: 'pass123456' });
+  assert.equal(loginA.status, 200);
+  aliceToken = loginA.body.data.token;
+  const loginB = await request(app)
+    .post('/api/auth/login')
+    .send({ username: 'bob', password: 'pass123456' });
+  bobToken = loginB.body.data.token;
+  bobId = loginB.body.data.admin.id;
+  assert.ok(bobId > 0);
+});
+
+test('TC-U-02 普通用户访问用户管理 → 403', async () => {
+  const res = await request(app).get('/api/users').set('Authorization', `Bearer ${aliceToken}`);
+  assert.equal(res.status, 403);
+  assert.equal(res.body.code, 40301);
+});
+
+test('TC-U-03 重名用户 → 409', async () => {
+  const res = await request(app)
+    .post('/api/users')
+    .set('Authorization', `Bearer ${token}`)
+    .send({ username: 'bob', password: 'pass123456' });
+  assert.equal(res.status, 409);
+});
+
+test('TC-U-04 重置密码后新密码可登录', async () => {
+  const users = (await request(app).get('/api/users').set('Authorization', `Bearer ${token}`)).body.data;
+  const bob = users.find((u) => u.username === 'bob');
+  const res = await request(app)
+    .put(`/api/users/${bob.id}`)
+    .set('Authorization', `Bearer ${token}`)
+    .send({ password: 'newpass123' });
+  assert.equal(res.status, 200);
+  const ok = await request(app)
+    .post('/api/auth/login')
+    .send({ username: 'bob', password: 'newpass123' });
+  assert.equal(ok.status, 200);
+  bobToken = ok.body.data.token;
+  bobId = ok.body.data.admin.id;
+});
+
+test('TC-U-05 禁用用户 → 登录 401/40102', async () => {
+  const res = await request(app)
+    .put(`/api/users/${bobId}`)
+    .set('Authorization', `Bearer ${token}`)
+    .send({ isActive: 0 });
+  assert.equal(res.status, 200);
+  const login = await request(app)
+    .post('/api/auth/login')
+    .send({ username: 'bob', password: 'newpass123' });
+  assert.equal(login.status, 401);
+  assert.equal(login.body.code, 40102);
+});
+
+test('TC-U-06 启用用户 → 登录恢复', async () => {
+  await request(app)
+    .put(`/api/users/${bobId}`)
+    .set('Authorization', `Bearer ${token}`)
+    .send({ isActive: 1 });
+  const login = await request(app)
+    .post('/api/auth/login')
+    .send({ username: 'bob', password: 'newpass123' });
+  assert.equal(login.status, 200);
+  bobToken = login.body.data.token;
+});
+
+test('TC-U-07 管理员不能删除/禁用自己', async () => {
+  const del = await request(app).delete('/api/users/1').set('Authorization', `Bearer ${token}`);
+  assert.equal(del.status, 403);
+  assert.equal(del.body.code, 40303);
+  const dis = await request(app)
+    .put('/api/users/1')
+    .set('Authorization', `Bearer ${token}`)
+    .send({ isActive: 0 });
+  assert.equal(dis.status, 403);
+});
+
+test('TC-V-01 新增网站默认私有（仅创建者可见）', async () => {
+  const created = await request(app)
+    .post('/api/websites')
+    .set('Authorization', `Bearer ${aliceToken}`)
+    .send({ name: 'Alice私藏', url: 'https://alice-private.example.com' });
+  assert.equal(created.status, 200);
+  assert.equal(created.body.data.isPublic, 0);
+  assert.equal(created.body.data.ownerName, 'alice');
+  alicePrivateId = created.body.data.id;
+
+  const anon = (await request(app).get('/api/websites')).body.data;
+  assert.ok(!anon.some((w) => w.id === alicePrivateId), '游客不可见');
+  const bobView = (await request(app).get('/api/websites').set('Authorization', `Bearer ${bobToken}`)).body.data;
+  assert.ok(!bobView.some((w) => w.id === alicePrivateId), '其他用户不可见');
+  const aliceView = (await request(app).get('/api/websites').set('Authorization', `Bearer ${aliceToken}`)).body.data;
+  assert.ok(aliceView.some((w) => w.id === alicePrivateId), '创建者可见');
+});
+
+test('TC-V-02 设为公开 → 游客可见', async () => {
+  await request(app)
+    .put(`/api/websites/${alicePrivateId}`)
+    .set('Authorization', `Bearer ${aliceToken}`)
+    .send({ isPublic: true });
+  const anon = (await request(app).get('/api/websites')).body.data;
+  assert.ok(anon.some((w) => w.id === alicePrivateId));
+});
+
+test('TC-V-03 指定可见用户（非公开）', async () => {
+  const created = await request(app)
+    .post('/api/websites')
+    .set('Authorization', `Bearer ${aliceToken}`)
+    .send({ name: 'Alice共享', url: 'https://alice-share.example.com', visibleUserIds: [bobId] });
+  assert.equal(created.status, 200);
+  assert.equal(created.body.data.isPublic, 0);
+  sharedId = created.body.data.id;
+
+  const bobView = (await request(app).get('/api/websites').set('Authorization', `Bearer ${bobToken}`)).body.data;
+  assert.ok(bobView.some((w) => w.id === sharedId), '被授权用户可见');
+  const anon = (await request(app).get('/api/websites')).body.data;
+  assert.ok(!anon.some((w) => w.id === sharedId), '游客不可见');
+});
+
+test('TC-V-04 管理员可见全部（含私有）', async () => {
+  const adminView = (await request(app).get('/api/websites').set('Authorization', `Bearer ${token}`)).body.data;
+  assert.ok(adminView.some((w) => w.id === alicePrivateId));
+  assert.ok(adminView.some((w) => w.id === sharedId));
+});
+
+test('TC-V-05 非所有者编辑他人网站 → 403', async () => {
+  const res = await request(app)
+    .put(`/api/websites/${sharedId}`)
+    .set('Authorization', `Bearer ${bobToken}`)
+    .send({ name: '篡改' });
+  assert.equal(res.status, 403);
+  assert.equal(res.body.code, 40302);
+});
+
+test('TC-V-06 非所有者删除他人网站 → 403', async () => {
+  const res = await request(app).delete(`/api/websites/${sharedId}`).set('Authorization', `Bearer ${bobToken}`);
+  assert.equal(res.status, 403);
+  assert.equal(res.body.code, 40302);
+});
+
+test('TC-V-07 visibleUserIds 含无效用户 → 400', async () => {
+  const res = await request(app)
+    .post('/api/websites')
+    .set('Authorization', `Bearer ${aliceToken}`)
+    .send({ name: 'Bad授权', url: 'https://bad-auth.example.com', visibleUserIds: [99999] });
+  assert.equal(res.status, 400);
+  assert.equal(res.body.code, 40002);
+});
+
+test('TC-V-08 游客 GET 仅返回公开网站', async () => {
+  const anon = (await request(app).get('/api/websites')).body.data;
+  assert.ok(anon.every((w) => w.isPublic === 1));
+});
+
+test('TC-V-09 重排含不可见网站 → 400', async () => {
+  const created = await request(app)
+    .post('/api/websites')
+    .set('Authorization', `Bearer ${aliceToken}`)
+    .send({ name: 'Alice隐藏', url: 'https://alice-hidden.example.com' });
+  hiddenId = created.body.data.id;
+  const res = await request(app)
+    .post('/api/websites/reorder')
+    .set('Authorization', `Bearer ${bobToken}`)
+    .send({ orderedIds: [hiddenId, sharedId] });
+  assert.equal(res.status, 400);
+  assert.equal(res.body.code, 40000);
+});
+
+test('TC-R-10 每用户独立排序：bob 重排不影响 admin 顺序', async () => {
+  const adminBefore = (await request(app)
+    .get('/api/websites')
+    .set('Authorization', `Bearer ${token}`)
+    .query({ sort: 'manual' })).body.data.map((w) => w.id);
+
+  const bobVisible = (await request(app)
+    .get('/api/websites')
+    .set('Authorization', `Bearer ${bobToken}`)
+    .query({ sort: 'manual' })).body.data.map((w) => w.id);
+  const bobOrder = [...bobVisible].reverse();
+  const res = await request(app)
+    .post('/api/websites/reorder')
+    .set('Authorization', `Bearer ${bobToken}`)
+    .send({ orderedIds: bobOrder });
+  assert.equal(res.status, 200);
+
+  // bob 自己的顺序变化
+  const bobAfter = (await request(app)
+    .get('/api/websites')
+    .set('Authorization', `Bearer ${bobToken}`)
+    .query({ sort: 'manual' })).body.data.map((w) => w.id);
+  assert.deepEqual(bobAfter, bobOrder);
+
+  // admin 顺序不受影响
+  const adminAfter = (await request(app)
+    .get('/api/websites')
+    .set('Authorization', `Bearer ${token}`)
+    .query({ sort: 'manual' })).body.data.map((w) => w.id);
+  assert.deepEqual(adminAfter, adminBefore);
+});
+
+test('TC-W-12 非管理员按所有者过滤 → 403', async () => {
+  const res = await request(app)
+    .get('/api/websites')
+    .set('Authorization', `Bearer ${bobToken}`)
+    .query({ ownerId: 1 });
+  assert.equal(res.status, 403);
+  assert.equal(res.body.code, 40301);
+});
+
+test('TC-W-13 管理员按用户过滤（ownerId=alice）', async () => {
+  const res = await request(app)
+    .get('/api/websites')
+    .set('Authorization', `Bearer ${token}`)
+    .query({ ownerId: 2 }); // alice = id 2
+  assert.equal(res.status, 200);
+  const ids = res.body.data.map((w) => w.id);
+  assert.ok(ids.includes(alicePrivateId));
+  assert.ok(ids.includes(sharedId));
+  assert.ok(ids.includes(hiddenId));
+  assert.ok(ids.every((id) => [alicePrivateId, sharedId, hiddenId].includes(id)), '仅返回 alice 的网站');
+});
+
+test('TC-W-14 未归属过滤（ownerId=0）', async () => {
+  const res = await request(app)
+    .get('/api/websites')
+    .set('Authorization', `Bearer ${token}`)
+    .query({ ownerId: 0 });
+  assert.equal(res.status, 200);
+  assert.ok(res.body.data.length > 0);
+  assert.ok(res.body.data.every((w) => w.ownerId === null));
+});
+
+test('TC-W-15 普通用户 mine=1 仅返回自己的网站', async () => {
+  const res = await request(app)
+    .get('/api/websites')
+    .set('Authorization', `Bearer ${aliceToken}`)
+    .query({ mine: 1 });
+  assert.equal(res.status, 200);
+  const ids = res.body.data.map((w) => w.id);
+  assert.equal(ids.length, 3);
+  assert.ok(ids.includes(alicePrivateId));
+  assert.ok(ids.includes(sharedId));
+  assert.ok(ids.includes(hiddenId));
+  assert.ok(!ids.includes(1), '不应包含种子公开站');
+});
+
+test('TC-W-16 未登录 mine=1 → 401', async () => {
+  const res = await request(app).get('/api/websites').query({ mine: 1 });
+  assert.equal(res.status, 401);
+  assert.equal(res.body.code, 40100);
+});
+
+test('TC-C-05 未登录分类顺序 = 基础顺序', async () => {
+  const anon = (await request(app).get('/api/categories')).body.data.map((c) => c.id);
+  const base = db
+    .prepare('SELECT id FROM categories ORDER BY sort_order ASC, id ASC')
+    .all()
+    .map((r) => r.id);
+  assert.deepEqual(anon, base);
+});
+
+test('TC-C-06 用户重排分类 → 自己顺序变化，他人不变', async () => {
+  const baseOrder = (await request(app).get('/api/categories')).body.data.map((c) => c.id);
+  const reverse = [...baseOrder].reverse();
+  const res = await request(app)
+    .post('/api/categories/reorder')
+    .set('Authorization', `Bearer ${aliceToken}`)
+    .send({ orderedIds: reverse });
+  assert.equal(res.status, 200);
+
+  const aliceOrder = (await request(app)
+    .get('/api/categories')
+    .set('Authorization', `Bearer ${aliceToken}`)).body.data.map((c) => c.id);
+  assert.deepEqual(aliceOrder, reverse, 'alice 顺序应变化');
+
+  const anonOrder = (await request(app).get('/api/categories')).body.data.map((c) => c.id);
+  assert.deepEqual(anonOrder, baseOrder, '匿名顺序不受影响');
+});
+
+test('TC-C-07 未登录重排分类 → 401', async () => {
+  const res = await request(app).post('/api/categories/reorder').send({ orderedIds: [1, 2, 3] });
+  assert.equal(res.status, 401);
+  assert.equal(res.body.code, 40100);
+});
+
+test('TC-C-08 重排含不存在分类 → 404', async () => {
+  const res = await request(app)
+    .post('/api/categories/reorder')
+    .set('Authorization', `Bearer ${aliceToken}`)
+    .send({ orderedIds: [1, 9999] });
+  assert.equal(res.status, 404);
+  assert.equal(res.body.code, 40400);
+});
+
+test('TC-U-08 删除用户：私有网站删除、公开网站转移给管理员', async () => {
+  // alice 为 id=2（admin=1, alice=2, bob=3）；其名下：alicePrivateId(公开) + sharedId(私有) + hiddenId(私有)
+  const del = await request(app).delete('/api/users/2').set('Authorization', `Bearer ${token}`);
+  assert.equal(del.status, 200);
+  const adminView = (await request(app).get('/api/websites').set('Authorization', `Bearer ${token}`)).body.data;
+  const pub = adminView.find((w) => w.id === alicePrivateId);
+  assert.ok(pub, '公开网站应保留');
+  assert.equal(pub.ownerName, 'admin', '公开网站应转移给管理员');
+  assert.ok(!adminView.some((w) => w.id === sharedId), '私有网站应删除');
+  assert.ok(!adminView.some((w) => w.id === hiddenId), '私有网站应删除');
+});
+
 // ========== D. 性能 ==========
 test('TC-P-01 性能：1000 条数据下列表接口 < 500ms', async () => {
   const stmt = db.prepare('INSERT INTO websites (name, url) VALUES (?, ?)');
@@ -505,7 +845,7 @@ test('TC-P-01 性能：1000 条数据下列表接口 < 500ms', async () => {
     stmt.run(`性能测试站${i}`, `https://perf${i}.example.com`);
   }
   const start = Date.now();
-  const res = await request(app).get('/api/websites');
+  const res = await request(app).get('/api/websites').set('Authorization', `Bearer ${token}`);
   const elapsed = Date.now() - start;
   assert.equal(res.status, 200);
   assert.ok(res.body.data.length >= 1000);

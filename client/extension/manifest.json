@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "PutX.cn 导航",
+  "version": "1.0.0",
+  "description": "PutX.cn 网址导航 - 新标签页直达常用网站，与网站共用同一后端",
+  "chrome_url_overrides": {
+    "newtab": "extension/newtab.html"
+  },
+  "options_page": "extension/options.html",
+  "background": {
+    "service_worker": "background.js"
+  },
+  "permissions": ["storage"],
+  "host_permissions": ["http://localhost:3001/*"],
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "PutX.cn 导航（点击打开网站）"
+  }
+}

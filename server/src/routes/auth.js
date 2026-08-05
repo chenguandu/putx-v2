@@ -15,25 +15,25 @@ import {
 
 const router = Router();
 
-// ===== 登录锁定：服务端内存方案（重启即解除，单实例前提，已与用户确认） =====
-// key = username（trimmed），value = { failed, lockedUntil }（lockedUntil 为 ms 时间戳或 null）
+// ===== 登录锁定：服务端内存方案（重启即解除，单实例前提） =====
+// key = username（trimmed），value = { failed, lockedUntil }（ms 时间戳或 null）
 export const lockStore = new Map();
 
-/** 指数锁定策略：<5 次不锁定；5~10 次 base×2^(n-5)；>10 次封顶 1 天（AC-L2/L3） */
+/** 指数锁定策略：<5 次不锁定；5~10 次 base×2^(n-5)；>10 次封顶 1 天 */
 export function computeLockMinutes(failed) {
   if (failed < LOCK_START_AT) return 0;
   if (failed > 10) return LOCK_DAILY_MINUTES;
   return LOCK_BASE_MINUTES * 2 ** (failed - LOCK_START_AT);
 }
 
-function signToken(admin) {
-  return jwt.sign({ id: admin.id, username: admin.username }, JWT_SECRET, {
+function signToken(user) {
+  return jwt.sign({ id: user.id, username: user.username, role: user.role }, JWT_SECRET, {
     expiresIn: TOKEN_TTL,
   });
 }
 
-function adminRow(admin) {
-  return { id: admin.id, username: admin.username, createdAt: admin.createdAt };
+function userRow(user) {
+  return { id: user.id, username: user.username, role: user.role, createdAt: user.createdAt };
 }
 
 // ===== 初始化管理员（仅首次可用） =====
@@ -41,25 +41,25 @@ router.post('/setup', (req, res) => {
   const { username, password } = req.body ?? {};
   assertAuthPayload(username, password);
 
-  const count = db.prepare('SELECT COUNT(*) AS c FROM admins').get().c;
+  const count = db.prepare('SELECT COUNT(*) AS c FROM users').get().c;
   if (count > 0) {
     throw new ApiError(403, 40300, '系统已初始化');
   }
 
   const hash = bcrypt.hashSync(password, 10);
   const info = db
-    .prepare('INSERT INTO admins (username, password_hash) VALUES (?, ?)')
+    .prepare("INSERT INTO users (username, password_hash, role) VALUES (?, ?, 'admin')")
     .run(username.trim(), hash);
-  const admin = db
-    .prepare('SELECT id, username, created_at AS createdAt FROM admins WHERE id = ?')
+  const user = db
+    .prepare('SELECT id, username, role, created_at AS createdAt FROM users WHERE id = ?')
     .get(info.lastInsertRowid);
 
-  res.json({ code: 0, message: 'ok', data: { token: signToken(admin), admin: adminRow(admin) } });
+  res.json({ code: 0, message: 'ok', data: { token: signToken(user), admin: userRow(user) } });
 });
 
 // ===== 系统状态（含登录锁定状态） =====
 router.get('/status', (req, res) => {
-  const initialized = db.prepare('SELECT COUNT(*) AS c FROM admins').get().c > 0;
+  const initialized = db.prepare('SELECT COUNT(*) AS c FROM users').get().c > 0;
   let authenticated = false;
   const header = req.headers.authorization || '';
   const token = header.startsWith('Bearer ') ? header.slice(7) : null;
@@ -72,12 +72,12 @@ router.get('/status', (req, res) => {
     }
   }
 
-  // 锁定状态（单管理员：读取任一管理员账号的内存锁定记录）
+  // 锁定状态（取首个管理员账号的内存锁定记录）
   let locked = false;
   let lockedUntil = null;
   if (initialized) {
-    const admin = db.prepare('SELECT username FROM admins LIMIT 1').get();
-    const lock = lockStore.get(admin.username);
+    const admin = db.prepare("SELECT username FROM users WHERE role = 'admin' ORDER BY id LIMIT 1").get();
+    const lock = admin ? lockStore.get(admin.username) : null;
     if (lock?.lockedUntil && lock.lockedUntil > Date.now()) {
       locked = true;
       lockedUntil = new Date(lock.lockedUntil).toISOString();
@@ -87,16 +87,18 @@ router.get('/status', (req, res) => {
   res.json({ code: 0, message: 'ok', data: { initialized, authenticated, locked, lockedUntil } });
 });
 
-// ===== 登录（失败锁定策略 + 防枚举） =====
+// ===== 登录（多用户 + 禁用校验 + 失败锁定 + 防枚举） =====
 router.post('/login', (req, res) => {
   const { username, password } = req.body ?? {};
   const name = (username || '').trim();
 
-  const admin = db
-    .prepare('SELECT id, username, password_hash, created_at AS createdAt FROM admins WHERE username = ?')
+  const user = db
+    .prepare(
+      'SELECT id, username, password_hash, role, is_active AS isActive, created_at AS createdAt FROM users WHERE username = ?'
+    )
     .get(name);
 
-  // ① 锁定判断（内存）：锁定期内直接拒绝，不计次、不延长（AC-L8）
+  // ① 锁定判断（内存）：锁定期内直接拒绝，不计次、不延长
   const lock = lockStore.get(name);
   const now = Date.now();
   if (lock?.lockedUntil && lock.lockedUntil > now) {
@@ -106,29 +108,32 @@ router.post('/login', (req, res) => {
       remainingMinutes,
     });
   }
-  // 锁定期满 → 自动解锁，重新计次
   if (lock?.lockedUntil && lock.lockedUntil <= now) {
-    lockStore.delete(name);
+    lockStore.delete(name); // 到期自动解锁
   }
 
-  // ② 密码校验
-  const ok = admin && bcrypt.compareSync(password || '', admin.password_hash);
+  // ② 账号不存在 / 已禁用（禁用单独提示；不存在走统一文案防枚举）
+  if (user && !user.isActive) {
+    throw new ApiError(401, 40102, '账号已被禁用');
+  }
+
+  // ③ 密码校验
+  const ok = user && bcrypt.compareSync(password || '', user.password_hash);
   if (ok) {
-    lockStore.delete(name); // 成功登录：清除计数与锁定（AC-L5）
-    res.json({ code: 0, message: 'ok', data: { token: signToken(admin), admin: adminRow(admin) } });
+    lockStore.delete(name); // 成功登录：清除计数与锁定
+    res.json({ code: 0, message: 'ok', data: { token: signToken(user), admin: userRow(user) } });
     return;
   }
 
-  // ③ 失败计数 + 指数锁定（仅对存在的账号计数；防枚举：文案统一）
-  if (admin) {
+  // ④ 失败计数 + 指数锁定（仅对存在的账号计数）
+  if (user) {
     const failed = (lockStore.get(name)?.failed ?? 0) + 1;
     const lockMinutes = computeLockMinutes(failed);
     lockStore.set(name, {
       failed,
       lockedUntil: lockMinutes > 0 ? now + lockMinutes * 60000 : null,
     });
-    const remainingAttempts =
-      failed < LOCK_START_AT ? LOCK_START_AT - failed : null;
+    const remainingAttempts = failed < LOCK_START_AT ? LOCK_START_AT - failed : null;
     throw new ApiError(401, 40101, '用户名或密码错误', { remainingAttempts });
   }
   throw new ApiError(401, 40101, '用户名或密码错误', { remainingAttempts: null });
@@ -139,12 +144,12 @@ router.post('/logout', requireAuth, (_req, res) => {
   res.json({ code: 0, message: 'ok', data: null });
 });
 
-// ===== 当前管理员 =====
+// ===== 当前用户 =====
 router.get('/me', requireAuth, (req, res) => {
-  const admin = db
-    .prepare('SELECT id, username, created_at AS createdAt FROM admins WHERE id = ?')
-    .get(req.admin.id);
-  res.json({ code: 0, message: 'ok', data: adminRow(admin) });
+  const user = db
+    .prepare('SELECT id, username, role, created_at AS createdAt FROM users WHERE id = ?')
+    .get(req.user.id);
+  res.json({ code: 0, message: 'ok', data: userRow(user) });
 });
 
 export default router;

@@ -8,6 +8,7 @@ import Login from './pages/Login';
 import AdminLayout from './pages/admin/AdminLayout';
 import AdminWebsites from './pages/admin/AdminWebsites';
 import AdminCategories from './pages/admin/AdminCategories';
+import AdminUsers from './pages/admin/AdminUsers';
 import ToastHost from './components/ToastHost';
 
 /**
@@ -45,6 +46,7 @@ export default function App() {
         >
           <Route index element={<AdminWebsites />} />
           <Route path="categories" element={<AdminCategories />} />
+          <Route path="users" element={<AdminUsers />} />
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

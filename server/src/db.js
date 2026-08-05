@@ -13,18 +13,61 @@ export const db = new DatabaseSync(DB_PATH);
 db.exec('PRAGMA foreign_keys = ON;');
 db.exec(readFileSync(path.join(__dirname, 'schema.sql'), 'utf8'));
 
-// 轻量迁移：v1.x → v2.0 新增 global_order 列（存量库兼容）
-const cols = db.prepare('PRAGMA table_info(websites)').all().map((c) => c.name);
-if (!cols.includes('global_order')) {
+// ===== 轻量迁移（逐版本幂等，新库旧库统一路径） =====
+
+// v1 → v2：global_order 列（拖拽排序）
+const webCols = db.prepare('PRAGMA table_info(websites)').all().map((c) => c.name);
+if (!webCols.includes('global_order')) {
   db.exec('ALTER TABLE websites ADD COLUMN global_order INTEGER NOT NULL DEFAULT 0;');
   db.exec('UPDATE websites SET global_order = id WHERE global_order = 0;');
   console.log('✓ [migration] websites.global_order 已新增并初始化（v1 → v2）');
 }
 
-// 全局排序索引：必须在迁移之后创建（新库旧库统一路径）
-db.exec('CREATE INDEX IF NOT EXISTS idx_websites_global ON websites(global_order ASC);');
+// v4 → v5：多用户 + 网站可见性
+// ① users 表兜底创建（schema.sql 已建，此处仅防御）
+const userCols = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
+if (userCols.length === 0) {
+  db.exec(`CREATE TABLE users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('admin','user')),
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+  )`);
+}
+// ② admins 数据 → users（密码哈希保留，登录不失效）
+const adminsTable = db
+  .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='admins'")
+  .get();
+const userCount = db.prepare('SELECT COUNT(*) AS c FROM users').get().c;
+if (adminsTable && userCount === 0) {
+  const adminCount = db.prepare('SELECT COUNT(*) AS c FROM admins').get().c;
+  if (adminCount > 0) {
+    db.prepare(
+      "INSERT INTO users (username, password_hash, role) SELECT username, password_hash, 'admin' FROM admins"
+    ).run();
+    console.log('✓ [migration] admins → users（role=admin，密码保留）');
+  }
+}
+// ③ websites 可见性字段 + 存量归属管理员且公开（保持现状不突变）
+if (!webCols.includes('owner_id')) {
+  db.exec('ALTER TABLE websites ADD COLUMN owner_id INTEGER REFERENCES users(id) ON DELETE SET NULL;');
+  db.exec('ALTER TABLE websites ADD COLUMN is_public INTEGER NOT NULL DEFAULT 0;');
+  const adminRow = db
+    .prepare("SELECT id FROM users WHERE role = 'admin' ORDER BY id LIMIT 1")
+    .get();
+  if (adminRow) {
+    db.prepare('UPDATE websites SET owner_id = ?, is_public = 1 WHERE is_public = 0').run(adminRow.id);
+  } else {
+    db.prepare('UPDATE websites SET is_public = 1 WHERE is_public = 0').run();
+  }
+  console.log('✓ [migration] websites 可见性字段就绪（存量归属管理员且公开）');
+  // owner 索引：迁移后创建（新库旧库统一路径）
+  db.exec('CREATE INDEX IF NOT EXISTS idx_websites_owner ON websites(owner_id);');
+}
 
-// 种子数据：仅当分类表与网站表均为空时导入（保证幂等，避免 FK 悬空）
+// 种子数据：仅当分类表与网站表均为空时导入（幂等）
 const catCount = db.prepare('SELECT COUNT(*) AS c FROM categories').get().c;
 const webCount = db.prepare('SELECT COUNT(*) AS c FROM websites').get().c;
 if (catCount === 0 && webCount === 0) {

@@ -11,6 +11,10 @@ export interface Website {
   visitCount: number;
   sortOrder: number;
   globalOrder: number;
+  ownerId: number | null;
+  ownerName: string | null;
+  isPublic: number;
+  visibleUserIds: number[];
   createdAt: string;
   updatedAt: string;
 }
@@ -23,10 +27,22 @@ export interface Category {
   createdAt: string;
 }
 
+export type Role = 'admin' | 'user';
+
 export interface Admin {
   id: number;
   username: string;
+  role: Role;
   createdAt: string;
+}
+
+export interface User {
+  id: number;
+  username: string;
+  role?: Role;
+  isActive?: number;
+  websiteCount?: number;
+  createdAt?: string;
 }
 
 export type SortType = 'visit' | 'name' | 'createdAt' | 'manual';

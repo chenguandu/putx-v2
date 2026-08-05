@@ -1,27 +1,75 @@
 import { Router } from 'express';
 import { db } from '../db.js';
-import { requireAuth } from '../middleware/auth.js';
+import { requireAuth, optionalAuth } from '../middleware/auth.js';
 import { ApiError } from '../utils/errors.js';
 import { isValidUrl } from '../utils/validators.js';
 import { faviconFor } from '../utils/favicon.js';
 
 const router = Router();
 
-const SELECT_WEBSITES = `
+const COLUMNS = `
   SELECT w.id, w.name, w.url, w.category_id AS categoryId, c.name AS categoryName,
          w.description, w.favicon, w.visit_count AS visitCount,
          w.sort_order AS sortOrder, w.global_order AS globalOrder,
-         w.created_at AS createdAt, w.updated_at AS updatedAt
+         w.owner_id AS ownerId, ou.username AS ownerName,
+         w.is_public AS isPublic,
+         COALESCE((SELECT json_group_array(v.user_id) FROM website_visible_users v WHERE v.website_id = w.id), '[]') AS visibleUserIds,
+         w.created_at AS createdAt, w.updated_at AS updatedAt`;
+const BASE_FROM = `
   FROM websites w
-  LEFT JOIN categories c ON c.id = w.category_id`;
+  LEFT JOIN categories c ON c.id = w.category_id
+  LEFT JOIN users ou ON ou.id = w.owner_id`;
 
-function getOne(id) {
-  return db.prepare(`${SELECT_WEBSITES} WHERE w.id = ?`).get(id);
+const SELECT_WEBSITES = `${COLUMNS} ${BASE_FROM}`;
+
+/** 将 SQLite 原始行映射为前端对象（解析可见用户 JSON） */
+function mapWebsite(row) {
+  if (!row) return row;
+  return { ...row, visibleUserIds: JSON.parse(row.visibleUserIds || '[]') };
 }
 
-// ===== 网站列表（公开，支持分类/关键词/排序） =====
-router.get('/', (req, res) => {
-  const { categoryId, keyword, sort } = req.query;
+function getOne(id) {
+  return mapWebsite(db.prepare(`${SELECT_WEBSITES} WHERE w.id = ?`).get(id));
+}
+
+/** 当前用户可见性条件（匿名=仅公开；用户=公开+自己+被授权；admin=全部） */
+function visibilityWhere(user) {
+  if (!user) return 'w.is_public = 1';
+  if (user.role === 'admin') return '1 = 1';
+  return `(w.is_public = 1 OR w.owner_id = ? OR
+          w.id IN (SELECT website_id FROM website_visible_users WHERE user_id = ?))`;
+}
+
+function visibilityParams(user) {
+  if (user && user.role !== 'admin') return [user.id, user.id];
+  return [];
+}
+
+/** 校验并归一化 visibleUserIds */
+function normalizeVisibleIds(visibleUserIds) {
+  if (visibleUserIds === undefined) return null; // 未提供：不修改
+  if (!Array.isArray(visibleUserIds)) {
+    throw new ApiError(400, 40000, 'visibleUserIds 必须为数组');
+  }
+  const ids = [...new Set(visibleUserIds.map(Number))];
+  if (ids.some((id) => !Number.isInteger(id) || id <= 0)) {
+    throw new ApiError(400, 40000, 'visibleUserIds 元素必须为正整数');
+  }
+  if (ids.length > 0) {
+    const placeholders = ids.map(() => '?').join(',');
+    const cnt = db
+      .prepare(`SELECT COUNT(*) AS c FROM users WHERE id IN (${placeholders})`)
+      .get(...ids).c;
+    if (cnt !== ids.length) {
+      throw new ApiError(400, 40002, '可见用户列表包含无效用户');
+    }
+  }
+  return ids;
+}
+
+// ===== 网站列表（公开接口 + 可选认证；按可见性过滤） =====
+router.get('/', optionalAuth, (req, res) => {
+  const { categoryId, keyword, sort, ownerId, mine } = req.query;
   const where = [];
   const params = [];
   const hasCategory = categoryId !== undefined;
@@ -33,31 +81,69 @@ router.get('/', (req, res) => {
     params.push(cid);
   }
 
+  // 按所有者过滤（仅管理员；ownerId=0 表示未归属）
+  if (ownerId !== undefined) {
+    if (req.user?.role !== 'admin') {
+      throw new ApiError(403, 40301, '无权限：仅管理员可按所有者过滤');
+    }
+    const oid = Number(ownerId);
+    if (oid === 0) {
+      where.push('w.owner_id IS NULL');
+    } else if (Number.isInteger(oid) && oid > 0) {
+      where.push('w.owner_id = ?');
+      params.push(oid);
+    } else {
+      throw new ApiError(400, 40000, 'ownerId 非法');
+    }
+  }
+
   if (keyword) {
-    // 转义 LIKE 通配符，防注入与误匹配
     const escaped = String(keyword).replace(/[\\%_]/g, (m) => '\\' + m);
     where.push("(w.name LIKE ? ESCAPE '\\' OR w.url LIKE ? ESCAPE '\\')");
     params.push(`%${escaped}%`, `%${escaped}%`);
   }
 
-  // 排序：manual = 全局视图按 global_order / 分类视图按 sort_order（契约 v2.0）
-  const orderMap = {
-    visit: 'w.visit_count DESC, w.id ASC',
-    name: 'w.name COLLATE NOCASE ASC, w.id ASC',
-    createdAt: 'w.created_at DESC, w.id DESC',
-    manual: hasCategory ? 'w.sort_order ASC, w.id ASC' : 'w.global_order ASC, w.id ASC',
-  };
-  const orderBy = orderMap[sort] || orderMap.visit;
-  const sql = `${SELECT_WEBSITES}${where.length ? ' WHERE ' + where.join(' AND ') : ''} ORDER BY ${orderBy}`;
+  // 我的网站（后台管理，仅本人）：跳过可见性过滤（本人网站必然对自己可见）
+  if (mine === '1' || mine === 'true') {
+    if (!req.user) throw new ApiError(401, 40100, '未登录或登录已过期');
+    where.push('w.owner_id = ?');
+    params.push(req.user.id);
+  } else {
+    // 可见性过滤
+    where.push(visibilityWhere(req.user));
+    params.push(...visibilityParams(req.user));
+  }
 
-  res.json({ code: 0, message: 'ok', data: db.prepare(sql).all(...params) });
+  // 排序（v5.1 每用户独立）：manual = 登录用户按各自排序表（基础顺序兜底），匿名用基础顺序
+  let from = BASE_FROM;
+  let orderBy;
+  if (sort === 'manual') {
+    if (req.user) {
+      // 仅查询所需列时注入用户排序表连接（user_id 来自 req.user.id，为整数，无注入面）
+      from += ` LEFT JOIN user_website_orders uo ON uo.website_id = w.id AND uo.user_id = ${req.user.id}`;
+      orderBy = hasCategory
+        ? 'COALESCE(NULLIF(uo.category_order, 0), w.sort_order) ASC, w.id ASC'
+        : 'COALESCE(NULLIF(uo.global_order, 0), w.global_order) ASC, w.id ASC';
+    } else {
+      orderBy = hasCategory ? 'w.sort_order ASC, w.id ASC' : 'w.global_order ASC, w.id ASC';
+    }
+  } else {
+    const orderMap = {
+      visit: 'w.visit_count DESC, w.id ASC',
+      name: 'w.name COLLATE NOCASE ASC, w.id ASC',
+      createdAt: 'w.created_at DESC, w.id DESC',
+    };
+    orderBy = orderMap[sort] || orderMap.visit;
+  }
+  const sql = `${COLUMNS} ${from}${where.length ? ' WHERE ' + where.join(' AND ') : ''} ORDER BY ${orderBy}`;
+
+  res.json({ code: 0, message: 'ok', data: db.prepare(sql).all(...params).map(mapWebsite) });
 });
 
-// ===== 重排（认证；全局排序 / 分类内排序，事务保证原子性） =====
+// ===== 重排（认证；仅允许操作当前用户可见的网站） =====
 router.post('/reorder', requireAuth, (req, res) => {
   const { orderedIds, categoryId } = req.body ?? {};
 
-  // 参数校验
   if (!Array.isArray(orderedIds) || orderedIds.length < 2) {
     throw new ApiError(400, 40000, 'orderedIds 必须为长度 ≥2 的数组');
   }
@@ -68,16 +154,30 @@ router.post('/reorder', requireAuth, (req, res) => {
     throw new ApiError(400, 40000, 'orderedIds 存在重复');
   }
 
-  // 校验 id 全部存在
   const placeholders = orderedIds.map(() => '?').join(',');
   const rows = db
-    .prepare(`SELECT id, category_id AS categoryId FROM websites WHERE id IN (${placeholders})`)
+    .prepare(`SELECT id, category_id AS categoryId, owner_id AS ownerId, is_public AS isPublic FROM websites WHERE id IN (${placeholders})`)
     .all(...orderedIds);
   if (rows.length !== orderedIds.length) {
     throw new ApiError(404, 40400, 'orderedIds 包含不存在的网站');
   }
 
-  // 确定排序维度
+  // 可见性校验（非 admin：全部 id 必须对当前用户可见）
+  if (req.user.role !== 'admin') {
+    const visibleIds = new Set(
+      db
+        .prepare(
+          `SELECT w.id FROM websites w WHERE w.is_public = 1 OR w.owner_id = ?
+           OR w.id IN (SELECT website_id FROM website_visible_users WHERE user_id = ?)`
+        )
+        .all(req.user.id, req.user.id)
+        .map((r) => r.id)
+    );
+    if (orderedIds.some((id) => !visibleIds.has(id))) {
+      throw new ApiError(400, 40000, 'orderedIds 包含不可见的网站');
+    }
+  }
+
   let column;
   if (categoryId !== undefined) {
     column = 'sort_order';
@@ -90,11 +190,23 @@ router.post('/reorder', requireAuth, (req, res) => {
     column = 'global_order';
   }
 
-  // 事务批量更新（column 来自白名单，无注入面）
   db.exec('BEGIN');
   try {
-    const stmt = db.prepare(`UPDATE websites SET ${column} = ? WHERE id = ?`);
-    orderedIds.forEach((id, idx) => stmt.run(idx + 1, id));
+    // v5.1：写入当前用户的排序表（upsert，仅更新本次重排的维度，另一维度保留）
+    const stmt = db.prepare(`
+      INSERT INTO user_website_orders (user_id, website_id, global_order, category_order)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT (user_id, website_id) DO UPDATE SET
+        global_order = CASE WHEN excluded.global_order = 0 THEN user_website_orders.global_order ELSE excluded.global_order END,
+        category_order = CASE WHEN excluded.category_order = 0 THEN user_website_orders.category_order ELSE excluded.category_order END
+    `);
+    orderedIds.forEach((id, idx) => {
+      if (column === 'global_order') {
+        stmt.run(req.user.id, id, idx + 1, 0);
+      } else {
+        stmt.run(req.user.id, id, 0, idx + 1);
+      }
+    });
     db.exec('COMMIT');
   } catch (err) {
     db.exec('ROLLBACK');
@@ -104,9 +216,10 @@ router.post('/reorder', requireAuth, (req, res) => {
   res.json({ code: 0, message: 'ok', data: { updated: orderedIds.length } });
 });
 
-// ===== 新增网站（认证；默认排全局末尾 + 分类内末尾） =====
+// ===== 新增网站（认证；默认私有，可指定公开/可见用户） =====
 router.post('/', requireAuth, (req, res) => {
-  const { name, url, categoryId = null, description = null } = req.body ?? {};
+  const { name, url, categoryId = null, description = null, isPublic = false, visibleUserIds } =
+    req.body ?? {};
 
   if (typeof name !== 'string' || !name.trim()) {
     throw new ApiError(400, 40000, '网站名称必填');
@@ -123,7 +236,10 @@ router.post('/', requireAuth, (req, res) => {
     }
   }
 
-  // 默认排序位：全局末尾 + 分类内末尾（契约 v2.0 变更 4）
+  const isPublicFlag = isPublic ? 1 : 0;
+  // 公开时忽略可见用户列表；非公开时才校验授权用户
+  const visibleIds = isPublicFlag ? [] : normalizeVisibleIds(visibleUserIds) ?? [];
+
   const globalNext = db
     .prepare('SELECT COALESCE(MAX(global_order), 0) + 1 AS next FROM websites')
     .get().next;
@@ -135,13 +251,33 @@ router.post('/', requireAuth, (req, res) => {
   }
 
   try {
+    db.exec('BEGIN');
     const info = db
       .prepare(
-        'INSERT INTO websites (name, url, category_id, description, favicon, sort_order, global_order) VALUES (?, ?, ?, ?, ?, ?, ?)'
+        'INSERT INTO websites (name, url, category_id, description, favicon, sort_order, global_order, owner_id, is_public) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
       )
-      .run(name.trim(), url.trim(), catId, description?.trim() || null, faviconFor(url), catId ? catNext : 0, globalNext);
-    res.json({ code: 0, message: 'ok', data: getOne(info.lastInsertRowid) });
+      .run(
+        name.trim(),
+        url.trim(),
+        catId,
+        description?.trim() || null,
+        faviconFor(url),
+        catId ? catNext : 0,
+        globalNext,
+        req.user.id,
+        isPublicFlag
+      );
+    const websiteId = info.lastInsertRowid;
+    if (visibleIds.length > 0) {
+      const stmt = db.prepare(
+        'INSERT INTO website_visible_users (website_id, user_id) VALUES (?, ?)'
+      );
+      visibleIds.forEach((uid) => stmt.run(websiteId, uid));
+    }
+    db.exec('COMMIT');
+    res.json({ code: 0, message: 'ok', data: getOne(websiteId) });
   } catch (err) {
+    db.exec('ROLLBACK');
     if (String(err.message).includes('UNIQUE constraint failed: websites.url')) {
       throw new ApiError(409, 40900, '该网址已存在');
     }
@@ -149,17 +285,24 @@ router.post('/', requireAuth, (req, res) => {
   }
 });
 
-// ===== 编辑网站（认证，部分字段更新；不改变排序位） =====
+// ===== 编辑网站（认证；非 admin 仅限所有者） =====
 router.put('/:id', requireAuth, (req, res) => {
   const id = Number(req.params.id);
   const existing = db.prepare('SELECT * FROM websites WHERE id = ?').get(id);
   if (!existing) throw new ApiError(404, 40400, '网站不存在');
+
+  // 权限：admin 或所有者
+  if (req.user.role !== 'admin' && existing.owner_id !== req.user.id) {
+    throw new ApiError(403, 40302, '无权限操作该网站');
+  }
 
   const body = req.body ?? {};
   const name = body.name !== undefined ? body.name : existing.name;
   const url = body.url !== undefined ? body.url : existing.url;
   let categoryId = body.categoryId !== undefined ? body.categoryId : existing.category_id;
   const description = body.description !== undefined ? body.description : existing.description;
+  const isPublicFlag =
+    body.isPublic !== undefined ? (body.isPublic ? 1 : 0) : existing.is_public;
 
   if (typeof name !== 'string' || !name.trim()) {
     throw new ApiError(400, 40000, '网站名称必填');
@@ -176,12 +319,30 @@ router.put('/:id', requireAuth, (req, res) => {
     }
   }
 
+  // 可见用户列表：仅非公开且显式提供时更新；公开则清空
+  let visibleIds = null;
+  if (body.visibleUserIds !== undefined || isPublicFlag === 1) {
+    visibleIds = isPublicFlag ? [] : normalizeVisibleIds(body.visibleUserIds) ?? [];
+  }
+
   try {
+    db.exec('BEGIN');
     db.prepare(
-      'UPDATE websites SET name = ?, url = ?, category_id = ?, description = ?, favicon = ? WHERE id = ?'
-    ).run(name.trim(), url.trim(), catId, description?.trim() || null, faviconFor(url), id);
+      'UPDATE websites SET name = ?, url = ?, category_id = ?, description = ?, favicon = ?, is_public = ? WHERE id = ?'
+    ).run(name.trim(), url.trim(), catId, description?.trim() || null, faviconFor(url), isPublicFlag, id);
+    if (visibleIds !== null) {
+      db.prepare('DELETE FROM website_visible_users WHERE website_id = ?').run(id);
+      if (visibleIds.length > 0) {
+        const stmt = db.prepare(
+          'INSERT INTO website_visible_users (website_id, user_id) VALUES (?, ?)'
+        );
+        visibleIds.forEach((uid) => stmt.run(id, uid));
+      }
+    }
+    db.exec('COMMIT');
     res.json({ code: 0, message: 'ok', data: getOne(id) });
   } catch (err) {
+    db.exec('ROLLBACK');
     if (String(err.message).includes('UNIQUE constraint failed: websites.url')) {
       throw new ApiError(409, 40900, '该网址已存在');
     }
@@ -189,11 +350,15 @@ router.put('/:id', requireAuth, (req, res) => {
   }
 });
 
-// ===== 删除网站（认证） =====
+// ===== 删除网站（认证；非 admin 仅限所有者） =====
 router.delete('/:id', requireAuth, (req, res) => {
   const id = Number(req.params.id);
-  const info = db.prepare('DELETE FROM websites WHERE id = ?').run(id);
-  if (info.changes === 0) throw new ApiError(404, 40400, '网站不存在');
+  const existing = db.prepare('SELECT id, owner_id AS ownerId FROM websites WHERE id = ?').get(id);
+  if (!existing) throw new ApiError(404, 40400, '网站不存在');
+  if (req.user.role !== 'admin' && existing.ownerId !== req.user.id) {
+    throw new ApiError(403, 40302, '无权限操作该网站');
+  }
+  db.prepare('DELETE FROM websites WHERE id = ?').run(id); // 授权记录级联删除
   res.json({ code: 0, message: 'ok', data: null });
 });
 

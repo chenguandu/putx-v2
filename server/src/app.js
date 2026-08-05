@@ -2,6 +2,7 @@ import express from 'express';
 import cors from 'cors';
 import { db } from './db.js';
 import authRouter from './routes/auth.js';
+import usersRouter from './routes/users.js';
 import websitesRouter from './routes/websites.js';
 import categoriesRouter from './routes/categories.js';
 import { ApiError } from './utils/errors.js';
@@ -18,6 +19,7 @@ app.get('/api/health', (_req, res) => {
 
 // 业务路由
 app.use('/api/auth', authRouter);
+app.use('/api/users', usersRouter);
 app.use('/api/websites', websitesRouter);
 app.use('/api/categories', categoriesRouter);
 

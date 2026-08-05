@@ -24,6 +24,8 @@ export default function Setup() {
     try {
       const res = await api.setupAdmin(username, password);
       localStorage.setItem('token', res.data.token);
+      localStorage.setItem('role', res.data.admin.role);
+      localStorage.setItem('userId', String(res.data.admin.id));
       navigate('/', { replace: true });
     } catch (err: any) {
       setError(err?.message || '创建失败，请重试');

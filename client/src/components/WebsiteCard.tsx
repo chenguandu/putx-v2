@@ -46,7 +46,10 @@ export default function WebsiteCard({ website, onOpen, highlight, sortable = fal
       >
         <div className="flex items-start justify-between">
           <Favicon name={website.name} url={website.url} favicon={website.favicon} />
-          <span className="text-xs text-gray-400">👁 {website.visitCount}</span>
+          <span className="flex items-center gap-1 text-xs text-gray-400">
+            {website.isPublic !== 1 && <span title="私有">🔒</span>}
+            👁 {website.visitCount}
+          </span>
         </div>
         <div className="min-w-0">
           <p className="truncate font-medium">{highlight(website.name)}</p>

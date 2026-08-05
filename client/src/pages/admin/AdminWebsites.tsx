@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import * as api from '../../api';
-import type { Category, Website } from '../../types';
+import type { Category, User, Website } from '../../types';
 import Modal from '../../components/Modal';
 import { toast } from '../../store/toast';
 
@@ -10,30 +10,60 @@ interface FormState {
   url: string;
   categoryId: number | '';
   description: string;
+  isPublic: boolean;
+  visibleUserIds: number[];
 }
 
-const EMPTY: FormState = { name: '', url: '', categoryId: '', description: '' };
+const EMPTY: FormState = {
+  name: '',
+  url: '',
+  categoryId: '',
+  description: '',
+  isPublic: false,
+  visibleUserIds: [],
+};
 const inputCls =
   'w-full rounded-lg border px-3 py-2 outline-none focus:ring-2 focus:ring-indigo-400 dark:border-gray-700 dark:bg-gray-900';
 
-/** 管理后台 · 网站管理：列表 + 新增/编辑弹窗 + 删除确认（AC-1/2/9） */
+/** 管理后台 · 网站管理：列表 + 新增/编辑弹窗（含可见性控制）+ 删除确认 */
 export default function AdminWebsites() {
   const [websites, setWebsites] = useState<Website[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
+  const [users, setUsers] = useState<User[]>([]);
+  const [ownerFilter, setOwnerFilter] = useState<number | ''>('');
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState<FormState>(EMPTY);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const [confirmId, setConfirmId] = useState<number | null>(null);
+  const isAdmin = localStorage.getItem('role') === 'admin';
 
   const load = () => {
-    api.getWebsites({ sort: 'createdAt' }).then((res) => setWebsites(res.data)).catch(() => {});
+    api
+      .getWebsites({
+        sort: 'createdAt',
+        mine: isAdmin ? undefined : 1, // 普通用户后台仅查看自己添加的网站
+        ownerId: ownerFilter === '' ? undefined : ownerFilter,
+      })
+      .then((res) => setWebsites(res.data))
+      .catch(() => {});
   };
 
   useEffect(() => {
     load();
     api.getCategories().then((res) => setCategories(res.data)).catch(() => {});
-  }, []);
+    // 可见用户选择器（认证用户即可用）
+    api.getUserOptions().then((res) => setUsers(res.data)).catch(() => {});
+  }, [ownerFilter]);
+
+  const toggleVisibleUser = (uid: number) => {
+    setForm((f) => ({
+      ...f,
+      visibleUserIds: f.visibleUserIds.includes(uid)
+        ? f.visibleUserIds.filter((x) => x !== uid)
+        : [...f.visibleUserIds, uid],
+    }));
+  };
 
   const openCreate = () => {
     setForm(EMPTY);
@@ -48,6 +78,8 @@ export default function AdminWebsites() {
       url: w.url,
       categoryId: w.categoryId ?? '',
       description: w.description ?? '',
+      isPublic: w.isPublic === 1,
+      visibleUserIds: w.visibleUserIds ?? [],
     });
     setError('');
     setOpen(true);
@@ -67,6 +99,8 @@ export default function AdminWebsites() {
         url: form.url.trim(),
         categoryId: form.categoryId === '' ? null : Number(form.categoryId),
         description: form.description.trim() || undefined,
+        isPublic: form.isPublic,
+        visibleUserIds: form.visibleUserIds,
       };
       if (form.id) {
         await api.updateWebsite(form.id, payload);
@@ -96,10 +130,38 @@ export default function AdminWebsites() {
     setConfirmId(null);
   };
 
+  const visBadge = (w: Website) => {
+    if (w.isPublic === 1) {
+      return <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-xs text-emerald-600 dark:bg-emerald-900/40 dark:text-emerald-300">公开</span>;
+    }
+    if ((w.visibleUserIds?.length ?? 0) > 0) {
+      return <span className="rounded-full bg-sky-50 px-2 py-0.5 text-xs text-sky-600 dark:bg-sky-900/40 dark:text-sky-300">授权 {w.visibleUserIds.length} 人</span>;
+    }
+    return <span className="rounded-full bg-gray-100 px-2 py-0.5 text-xs text-gray-400">私有</span>;
+  };
+
   return (
     <div>
-      <div className="mb-6 flex items-center justify-between">
-        <h2 className="text-lg font-semibold">网站管理</h2>
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <h2 className="text-lg font-semibold">网站管理</h2>
+          {isAdmin && (
+            <select
+              value={ownerFilter}
+              onChange={(e) => setOwnerFilter(e.target.value === '' ? '' : Number(e.target.value))}
+              className="rounded-lg border px-3 py-1.5 text-sm outline-none dark:border-gray-700 dark:bg-gray-800"
+              title="按所有者过滤"
+            >
+              <option value="">全部用户</option>
+              <option value="0">未归属</option>
+              {users.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.username}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
         <button
           onClick={openCreate}
           className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700"
@@ -115,6 +177,8 @@ export default function AdminWebsites() {
               <th className="px-4 py-3">名称</th>
               <th className="px-4 py-3">网址</th>
               <th className="px-4 py-3">分类</th>
+              <th className="px-4 py-3">所有者</th>
+              <th className="px-4 py-3">可见性</th>
               <th className="px-4 py-3">👁 次数</th>
               <th className="px-4 py-3 text-right">操作</th>
             </tr>
@@ -122,8 +186,8 @@ export default function AdminWebsites() {
           <tbody className="divide-y dark:divide-gray-700">
             {websites.map((w) => (
               <tr key={w.id}>
-                <td className="max-w-[160px] truncate px-4 py-3 font-medium">{w.name}</td>
-                <td className="max-w-[240px] truncate px-4 py-3 text-gray-500">{w.url}</td>
+                <td className="max-w-[140px] truncate px-4 py-3 font-medium">{w.name}</td>
+                <td className="max-w-[220px] truncate px-4 py-3 text-gray-500">{w.url}</td>
                 <td className="px-4 py-3">
                   {w.categoryName ? (
                     <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-xs text-indigo-600 dark:bg-indigo-900/40 dark:text-indigo-300">
@@ -133,6 +197,8 @@ export default function AdminWebsites() {
                     <span className="rounded-full bg-gray-100 px-2 py-0.5 text-xs text-gray-400">未分类</span>
                   )}
                 </td>
+                <td className="px-4 py-3">{w.ownerName ?? '—'}</td>
+                <td className="px-4 py-3">{visBadge(w)}</td>
                 <td className="px-4 py-3 text-gray-400">{w.visitCount}</td>
                 <td className="px-4 py-3 text-right">
                   <button onClick={() => openEdit(w)} className="mr-2 text-indigo-500 hover:underline">
@@ -146,7 +212,7 @@ export default function AdminWebsites() {
             ))}
             {websites.length === 0 && (
               <tr>
-                <td colSpan={5} className="px-4 py-10 text-center text-gray-400">
+                <td colSpan={7} className="px-4 py-10 text-center text-gray-400">
                   暂无网站，点击右上角「新增网站」
                 </td>
               </tr>
@@ -189,6 +255,37 @@ export default function AdminWebsites() {
             placeholder="备注（可选）"
             className={inputCls}
           />
+
+          {/* 可见性控制 */}
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={form.isPublic}
+              onChange={(e) => setForm({ ...form, isPublic: e.target.checked })}
+              className="h-4 w-4 accent-indigo-600"
+            />
+            公开（所有人可见，含未登录访客）
+          </label>
+          {!form.isPublic && (
+            <div>
+              <p className="mb-1 text-sm text-gray-500">可见用户（不选则仅自己可见）</p>
+              <div className="max-h-32 space-y-1 overflow-y-auto rounded-lg border p-2 dark:border-gray-700">
+                {users.length === 0 && <p className="py-1 text-xs text-gray-400">暂无可选用户</p>}
+                {users.map((u) => (
+                  <label key={u.id} className="flex items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={form.visibleUserIds.includes(u.id)}
+                      onChange={() => toggleVisibleUser(u.id)}
+                      className="h-3.5 w-3.5 accent-indigo-600"
+                    />
+                    {u.username}
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"

@@ -1,5 +1,5 @@
 import { http } from './http';
-import type { ApiResponse, Admin, AuthStatus, Category, SortType, Website } from '../types';
+import type { ApiResponse, Admin, AuthStatus, Category, Role, SortType, User, Website } from '../types';
 
 // 类型化请求助手：响应拦截器已解包 AxiosResponse → ApiResponse，此处对齐类型
 const get = <T>(url: string, params?: object) =>
@@ -23,11 +23,29 @@ export const logout = () => post<null>('/auth/logout');
 
 export const getMe = () => get<Admin>('/auth/me');
 
+// ===== 用户模块（管理后台） =====
+export const getUsers = () => get<User[]>('/users');
+
+// 可见用户选择器（认证用户可用，仅返回 id+username）
+export const getUserOptions = () => get<User[]>('/users/options');
+
+export const createUser = (data: { username: string; password: string; role?: Role }) =>
+  post<User>('/users', data);
+
+export const updateUser = (
+  id: number,
+  data: { password?: string; role?: Role; isActive?: number }
+) => put<User>(`/users/${id}`, data);
+
+export const deleteUser = (id: number) => del<null>(`/users/${id}`);
+
 // ===== 网站模块 =====
 export const getWebsites = (params?: {
   categoryId?: number;
   keyword?: string;
   sort?: SortType;
+  ownerId?: number;
+  mine?: number;
 }) => get<Website[]>('/websites', params);
 
 export const createWebsite = (data: {
@@ -35,6 +53,8 @@ export const createWebsite = (data: {
   url: string;
   categoryId?: number | null;
   description?: string;
+  isPublic?: boolean;
+  visibleUserIds?: number[];
 }) => post<Website>('/websites', data);
 
 export const updateWebsite = (
@@ -44,6 +64,8 @@ export const updateWebsite = (
     url: string;
     categoryId: number | null;
     description: string;
+    isPublic: boolean;
+    visibleUserIds: number[];
   }>
 ) => put<Website>(`/websites/${id}`, data);
 
@@ -66,3 +88,7 @@ export const updateCategory = (id: number, data: { name?: string; sortOrder?: nu
   put<Category>(`/categories/${id}`, data);
 
 export const deleteCategory = (id: number) => del<null>(`/categories/${id}`);
+
+// 分类拖拽排序持久化（仅当前用户视角）
+export const reorderCategories = (orderedIds: number[]) =>
+  post<{ updated: number }>('/categories/reorder', { orderedIds });
