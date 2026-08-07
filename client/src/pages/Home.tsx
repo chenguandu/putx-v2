@@ -227,6 +227,23 @@ export default function Home() {
     api.getCategories().then((res) => setCategories(res.data)).catch(() => {});
   };
 
+  // 扩展环境退出登录：清空本地凭证并回到未登录状态
+  const handleLogout = async () => {
+    setSettingsOpen(false);
+    try {
+      await api.logout();
+    } catch {
+      // 令牌可能已失效，忽略服务端错误，本地照常清空
+    }
+    localStorage.removeItem('token');
+    localStorage.removeItem('role');
+    localStorage.removeItem('userId');
+    setLoggedIn(false);
+    setSort('visit');
+    loadWebsites();
+    toast('已退出登录');
+  };
+
   // 分类拖拽排序（仅当前用户视角，乐观更新 + 失败回滚）
   const handleCategoryDragEnd = async (event: DragEndEvent) => {
     const { active, over } = event;
@@ -325,6 +342,17 @@ export default function Home() {
           )}
         </div>
 
+        {/* 扩展环境：未登录时提供直接登录入口（不依赖设置下拉，便于发现） */}
+        {isExtensionMode() && !loggedIn && (
+          <button
+            onClick={() => setLoginOpen(true)}
+            title="登录"
+            className="flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 text-sm font-medium text-indigo-600 transition hover:bg-indigo-100 dark:border-indigo-500/40 dark:bg-indigo-500/15 dark:text-indigo-300 dark:hover:bg-indigo-500/25"
+          >
+            🔐 登录
+          </button>
+        )}
+
         {/* 设置下拉：排序 / 主题 / 管理后台 */}
         <div ref={settingsRef} className="relative shrink-0">
           <button
@@ -365,15 +393,20 @@ export default function Home() {
 
               {isExtensionMode() ? (
                 loggedIn ? (
-                  <a
-                    href={`${getSiteBase()}/admin`}
-                    target="_blank"
-                    rel="noreferrer"
-                    onClick={() => setSettingsOpen(false)}
-                    className={menuItemCls}
-                  >
-                    ⚙️ 管理后台
-                  </a>
+                  <>
+                    <a
+                      href={`${getSiteBase()}/admin`}
+                      target="_blank"
+                      rel="noreferrer"
+                      onClick={() => setSettingsOpen(false)}
+                      className={menuItemCls}
+                    >
+                      ⚙️ 管理后台
+                    </a>
+                    <button onClick={handleLogout} className={menuItemCls}>
+                      🚪 退出登录
+                    </button>
+                  </>
                 ) : (
                   <button
                     onClick={() => {
