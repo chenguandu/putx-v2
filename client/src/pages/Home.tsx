@@ -19,6 +19,7 @@ import WebsiteCard from '../components/WebsiteCard';
 import Brand from '../components/Brand';
 import LoginModal from '../components/LoginModal';
 import { isExtensionMode, getSiteBase, apiUrl } from '../config';
+import { clearAuth } from '../utils/auth';
 
 function tabCls(active: boolean) {
   return `shrink-0 rounded-full px-4 py-1.5 text-sm transition ${
@@ -235,9 +236,7 @@ export default function Home() {
     } catch {
       // 令牌可能已失效，忽略服务端错误，本地照常清空
     }
-    localStorage.removeItem('token');
-    localStorage.removeItem('role');
-    localStorage.removeItem('userId');
+    clearAuth();
     setLoggedIn(false);
     setSort('visit');
     loadWebsites();

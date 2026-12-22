@@ -4,12 +4,15 @@
 
 services:
   backend:
-    image: putx/backend:latest
+    image: putx/backend:20261222
     build:
       context: .
       dockerfile: docker/Dockerfile.backend
     environment:
       JWT_SECRET: ${JWT_SECRET:-please-change-me-in-production}
+      TOKEN_TTL: ${TOKEN_TTL:-24h}
+      REFRESH_TTL: ${REFRESH_TTL:-7d}
+      REFRESH_SECRET: ${REFRESH_SECRET:-}
     volumes:
       - ./data:/app/data            # SQLite 数据持久化（容器重建不丢失）
     restart: unless-stopped

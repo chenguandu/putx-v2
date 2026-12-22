@@ -8,6 +8,8 @@ import { assertAuthPayload } from '../utils/validators.js';
 import {
   JWT_SECRET,
   TOKEN_TTL,
+  REFRESH_SECRET,
+  REFRESH_TTL,
   LOCK_START_AT,
   LOCK_BASE_MINUTES,
   LOCK_DAILY_MINUTES,
@@ -43,6 +45,32 @@ function userRow(user) {
   return { id: user.id, username: user.username, role: user.role, createdAt: user.createdAt };
 }
 
+/**
+ * 签发 refresh token（无状态：固定 REFRESH_TTL，不轮换、不滑动、不落库）
+ * 与 access token 使用不同密钥（REFRESH_SECRET），并携带 typ='refresh' 双重隔离，
+ * 避免 refresh token 被当作 access token 使用。
+ */
+function signRefreshToken(user) {
+  return jwt.sign(
+    {
+      id: user.id,
+      v: user.token_version ?? 0, // 与 access token 同一版本号：踢下线即失效
+      typ: 'refresh',
+    },
+    REFRESH_SECRET,
+    { expiresIn: REFRESH_TTL }
+  );
+}
+
+/** 统一的登录态响应数据：access token + refresh token + 用户信息 */
+function authData(user) {
+  return {
+    token: signToken(user),
+    refreshToken: signRefreshToken(user),
+    admin: userRow(user),
+  };
+}
+
 // ===== 初始化管理员（仅首次可用） =====
 router.post('/setup', (req, res) => {
   const { username, password } = req.body ?? {};
@@ -63,7 +91,7 @@ router.post('/setup', (req, res) => {
     )
     .get(info.lastInsertRowid);
 
-  res.json({ code: 0, message: 'ok', data: { token: signToken(user), admin: userRow(user) } });
+  res.json({ code: 0, message: 'ok', data: authData(user) });
 });
 
 // ===== 系统状态（含登录锁定状态） =====
@@ -130,7 +158,7 @@ router.post('/login', (req, res) => {
   const ok = user && bcrypt.compareSync(password || '', user.password_hash);
   if (ok) {
     lockStore.delete(name); // 成功登录：清除计数与锁定
-    res.json({ code: 0, message: 'ok', data: { token: signToken(user), admin: userRow(user) } });
+    res.json({ code: 0, message: 'ok', data: authData(user) });
     return;
   }
 
@@ -146,6 +174,46 @@ router.post('/login', (req, res) => {
     throw new ApiError(401, 40101, '用户名或密码错误', { remainingAttempts });
   }
   throw new ApiError(401, 40101, '用户名或密码错误', { remainingAttempts: null });
+});
+
+// ===== 用 refresh token 换取新的 access token（不挂 requireAuth） =====
+// 无状态方案：固定 7 天有效期，不轮换、不滑动，仅返回新的 access token。
+// 用户被删除 / 禁用 / 被踢下线（token_version 变化）时立即失效。
+router.post('/refresh', (req, res) => {
+  const refreshToken = req.body?.refreshToken;
+  if (typeof refreshToken !== 'string' || refreshToken.trim() === '') {
+    throw new ApiError(401, 40100, '未登录或登录已过期');
+  }
+
+  let payload;
+  try {
+    payload = jwt.verify(refreshToken, REFRESH_SECRET);
+  } catch {
+    throw new ApiError(401, 40100, '未登录或登录已过期');
+  }
+
+  // 令牌类型校验：只接受 refresh token，拒绝 access token 冒充
+  if (payload?.typ !== 'refresh') {
+    throw new ApiError(401, 40100, '未登录或登录已过期');
+  }
+
+  const user = db
+    .prepare(
+      'SELECT id, username, role, is_active AS isActive, token_version AS token_version FROM users WHERE id = ?'
+    )
+    .get(payload.id);
+  if (!user) {
+    throw new ApiError(401, 40100, '未登录或登录已过期');
+  }
+  if (!user.isActive) {
+    throw new ApiError(401, 40102, '账号已被禁用');
+  }
+  // 踢下线校验：refresh token 版本号必须与当前一致
+  if ((payload.v ?? 0) !== user.token_version) {
+    throw new ApiError(401, 40100, '未登录或登录已过期');
+  }
+
+  res.json({ code: 0, message: 'ok', data: { token: signToken(user) } });
 });
 
 // ===== 登出（JWT 无状态：客户端丢弃 token 即可） =====

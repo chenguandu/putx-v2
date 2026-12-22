@@ -21,13 +21,14 @@ const put = <T>(url: string, data?: object) =>
 const del = <T>(url: string) => http.delete(url) as unknown as Promise<ApiResponse<T>>;
 
 // ===== 认证模块 =====
+// 登录/初始化均返回 access token + refresh token（refreshToken 用于 401 时自动续期）
 export const setupAdmin = (username: string, password: string) =>
-  post<{ token: string; admin: Admin }>('/auth/setup', { username, password });
+  post<{ token: string; refreshToken: string; admin: Admin }>('/auth/setup', { username, password });
 
 export const getAuthStatus = () => get<AuthStatus>('/auth/status');
 
 export const login = (username: string, password: string) =>
-  post<{ token: string; admin: Admin }>('/auth/login', { username, password });
+  post<{ token: string; refreshToken: string; admin: Admin }>('/auth/login', { username, password });
 
 export const logout = () => post<null>('/auth/logout');
 

@@ -2,6 +2,7 @@ import { NavLink, Navigate, Outlet, useNavigate } from 'react-router-dom';
 import * as api from '../../api';
 import { toast } from '../../store/toast';
 import Brand from '../../components/Brand';
+import { clearAuth } from '../../utils/auth';
 
 const navCls = ({ isActive }: { isActive: boolean }) =>
   `block rounded-lg px-3 py-2 text-sm transition ${
@@ -28,9 +29,7 @@ export default function AdminLayout() {
     } catch {
       /* 忽略：无状态登出 */
     }
-    localStorage.removeItem('token');
-    localStorage.removeItem('role');
-    localStorage.removeItem('userId');
+    clearAuth();
     toast('已退出登录');
     navigate('/login', { replace: true });
   };

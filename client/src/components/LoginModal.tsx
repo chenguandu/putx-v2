@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import * as api from '../api';
 import Modal from './Modal';
 import { toast } from '../store/toast';
+import { setAuth } from '../utils/auth';
 
 interface Props {
   open: boolean;
@@ -23,9 +24,7 @@ export default function LoginModal({ open, onClose, onSuccess }: Props) {
     setLoading(true);
     try {
       const res = await api.login(username, password);
-      localStorage.setItem('token', res.data.token);
-      localStorage.setItem('role', res.data.admin.role);
-      localStorage.setItem('userId', String(res.data.admin.id));
+      setAuth(res.data);
       toast('登录成功');
       onSuccess();
     } catch (err: any) {

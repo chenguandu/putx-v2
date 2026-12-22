@@ -49,7 +49,7 @@ daohang/
 │   ├── src/
 │   │   ├── index.js             # 启动入口（端口 3001）
 │   │   ├── app.js               # Express 应用（统一 404 / 错误处理）
-│   │   ├── config.js            # JWT_SECRET / TOKEN_TTL 配置
+│   │   ├── config.js            # JWT_SECRET / TOKEN_TTL / REFRESH_SECRET / REFRESH_TTL 配置
 │   │   ├── db.js                # SQLite 初始化 + 种子导入
 │   │   ├── schema.sql           # ★ 数据库脚本（表结构 DDL + 索引 + 触发器）
 │   │   ├── seed.sql             # ★ 数据库脚本（预置 5 分类 / 9 网站）

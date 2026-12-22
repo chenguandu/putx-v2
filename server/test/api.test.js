@@ -19,8 +19,20 @@ process.env.JWT_SECRET = 'test-secret';
 const { app } = await import('../src/app.js');
 const { db, closeDb } = await import('../src/db.js');
 const { computeLockMinutes, lockStore } = await import('../src/routes/auth.js');
+const { REFRESH_SECRET } = await import('../src/config.js');
+const jwt = (await import('jsonwebtoken')).default;
 
 let token = '';
+let refreshToken = '';
+
+/**
+ * 恢复 users 表自增序列（users.id 为 AUTOINCREMENT，删除后 id 不会复用）。
+ * 临时用户清理后调用，保证后续硬编码 id 的用例（alice=2 / bob=3）不受影响。
+ */
+function restoreUserIdSequence() {
+  const maxId = db.prepare('SELECT COALESCE(MAX(id), 0) AS m FROM users').get().m;
+  db.prepare("UPDATE sqlite_sequence SET seq = ? WHERE name = 'users'").run(maxId);
+}
 
 // ========== A. 认证模块 ==========
 test('TC-A-09 未初始化时 /auth/status', async () => {
@@ -42,6 +54,7 @@ test('TC-A-01 setup 成功（含 TC-S-01 密码哈希校验）', async () => {
     .send({ username: 'admin', password: 'admin123' });
   assert.equal(res.status, 200);
   assert.ok(res.body.data.token, '应返回 token（自动登录）');
+  assert.ok(res.body.data.refreshToken, '应返回 refreshToken（自动续期）');
   assert.equal(res.body.data.admin.username, 'admin');
 
   const row = db.prepare('SELECT password_hash FROM users').get();
@@ -79,6 +92,8 @@ test('TC-A-04 登录成功', async () => {
   assert.equal(res.status, 200);
   token = res.body.data.token;
   assert.ok(token);
+  refreshToken = res.body.data.refreshToken;
+  assert.ok(refreshToken, '登录应返回 refreshToken');
 });
 
 test('TC-A-06 无 token 访问 /auth/me → 401', async () => {
@@ -96,6 +111,121 @@ test('TC-A-07 伪造 token → 401 不抛 500', async () => {
 test('TC-A-08 登出接口正常（JWT 无状态，客户端负责丢弃 token）', async () => {
   const res = await request(app).post('/api/auth/logout').set('Authorization', `Bearer ${token}`);
   assert.equal(res.status, 200);
+});
+
+// ---------- refresh token 自动续期（无状态，固定 7 天） ----------
+test('TC-A-11 用 refreshToken 换取新 access token，新 token 可正常访问', async () => {
+  const res = await request(app).post('/api/auth/refresh').send({ refreshToken });
+  assert.equal(res.status, 200);
+  assert.equal(res.body.code, 0);
+  const newToken = res.body.data.token;
+  assert.ok(newToken, '应返回新的 access token');
+  assert.ok(!res.body.data.refreshToken, '不轮换 refreshToken（不返回新的）');
+
+  const me = await request(app).get('/api/auth/me').set('Authorization', `Bearer ${newToken}`);
+  assert.equal(me.status, 200);
+  assert.equal(me.body.data.username, 'admin');
+});
+
+test('TC-A-12 refreshToken 不能当 access token 用 → 401', async () => {
+  const res = await request(app).get('/api/auth/me').set('Authorization', `Bearer ${refreshToken}`);
+  assert.equal(res.status, 401);
+  assert.equal(res.body.code, 40100);
+});
+
+test('TC-A-13 access token 不能当 refreshToken 用 → 401/40100', async () => {
+  const res = await request(app).post('/api/auth/refresh').send({ refreshToken: token });
+  assert.equal(res.status, 401);
+  assert.equal(res.body.code, 40100);
+});
+
+test('TC-A-14 缺 refreshToken / 伪造 refreshToken → 401/40100 且不是 500', async () => {
+  const missing = await request(app).post('/api/auth/refresh').send({});
+  assert.equal(missing.status, 401);
+  assert.equal(missing.body.code, 40100);
+
+  const empty = await request(app).post('/api/auth/refresh').send({ refreshToken: '' });
+  assert.equal(empty.status, 401);
+  assert.equal(empty.body.code, 40100);
+
+  const forged = await request(app).post('/api/auth/refresh').send({ refreshToken: 'fake.refresh.token' });
+  assert.equal(forged.status, 401);
+  assert.equal(forged.body.code, 40100);
+});
+
+test('TC-A-15 过期的 refreshToken → 401/40100', async () => {
+  const admin = db.prepare("SELECT id, token_version FROM users WHERE username = 'admin'").get();
+  const expired = jwt.sign(
+    { id: admin.id, v: admin.token_version, typ: 'refresh' },
+    REFRESH_SECRET,
+    { expiresIn: '-1s' }
+  );
+  const res = await request(app).post('/api/auth/refresh').send({ refreshToken: expired });
+  assert.equal(res.status, 401);
+  assert.equal(res.body.code, 40100);
+});
+
+test('TC-A-16 踢下线后 refreshToken 立即失效 → 401/40100', async () => {
+  const created = await request(app)
+    .post('/api/users')
+    .set('Authorization', `Bearer ${token}`)
+    .send({ username: 'tmpkick', password: 'kick123456' });
+  assert.equal(created.status, 200);
+  const tmpId = created.body.data.id;
+
+  const login = await request(app)
+    .post('/api/auth/login')
+    .send({ username: 'tmpkick', password: 'kick123456' });
+  assert.equal(login.status, 200);
+  const tmpRefresh = login.body.data.refreshToken;
+  assert.ok(tmpRefresh);
+
+  // 刷新可用
+  const ok = await request(app).post('/api/auth/refresh').send({ refreshToken: tmpRefresh });
+  assert.equal(ok.status, 200);
+
+  // 踢下线 → refresh 立即失效
+  const kick = await request(app).post(`/api/users/${tmpId}/kick`).set('Authorization', `Bearer ${token}`);
+  assert.equal(kick.status, 200);
+  const denied = await request(app).post('/api/auth/refresh').send({ refreshToken: tmpRefresh });
+  assert.equal(denied.status, 401);
+  assert.equal(denied.body.code, 40100);
+
+  // 清理临时用户
+  const del = await request(app).delete(`/api/users/${tmpId}`).set('Authorization', `Bearer ${token}`);
+  assert.equal(del.status, 200);
+  restoreUserIdSequence();
+});
+
+test('TC-A-17 禁用用户后 refreshToken → 401/40102', async () => {
+  const created = await request(app)
+    .post('/api/users')
+    .set('Authorization', `Bearer ${token}`)
+    .send({ username: 'tmpban', password: 'ban123456' });
+  assert.equal(created.status, 200);
+  const tmpId = created.body.data.id;
+
+  const login = await request(app)
+    .post('/api/auth/login')
+    .send({ username: 'tmpban', password: 'ban123456' });
+  assert.equal(login.status, 200);
+  const tmpRefresh = login.body.data.refreshToken;
+  assert.ok(tmpRefresh);
+
+  const disable = await request(app)
+    .put(`/api/users/${tmpId}`)
+    .set('Authorization', `Bearer ${token}`)
+    .send({ isActive: 0 });
+  assert.equal(disable.status, 200);
+
+  const denied = await request(app).post('/api/auth/refresh').send({ refreshToken: tmpRefresh });
+  assert.equal(denied.status, 401);
+  assert.equal(denied.body.code, 40102);
+
+  // 清理临时用户
+  const del = await request(app).delete(`/api/users/${tmpId}`).set('Authorization', `Bearer ${token}`);
+  assert.equal(del.status, 200);
+  restoreUserIdSequence();
 });
 
 test('TC-S-03 未登录访问全部写接口 → 401', async () => {

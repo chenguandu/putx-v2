@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import * as api from '../api';
 import Brand from '../components/Brand';
+import { setAuth } from '../utils/auth';
 
 /**
  * 登录页（AC-13）：未登录访问后台 → 401 拦截器跳转本页，?from= 记录来源
@@ -52,9 +53,7 @@ export default function Login() {
     setLoading(true);
     try {
       const res = await api.login(username, password);
-      localStorage.setItem('token', res.data.token);
-      localStorage.setItem('role', res.data.admin.role);
-      localStorage.setItem('userId', String(res.data.admin.id));
+      setAuth(res.data);
       navigate(params.get('from') || '/admin', { replace: true });
     } catch (err: any) {
       if (err?.code === 42901 && err?.data?.lockedUntil) {

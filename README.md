@@ -108,6 +108,10 @@ docker compose up -d
    export JWT_SECRET=$(openssl rand -hex 32)  # 或写入环境变量
    node src/index.js
    ```
+   - `TOKEN_TTL`（可选，默认 `24h`）：access token 有效期。
+   - `REFRESH_TTL`（可选，默认 `7d`）：refresh token 有效期，access token 过期后前端自动用它换取新 token（固定有效期，不轮换、不滑动）。
+   - `REFRESH_SECRET`（可选，默认 `${JWT_SECRET}:refresh`）：refresh token 独立签名密钥，与 access token 隔离。
+   - 说明：登出为无状态，服务端不维护 refresh token 黑名单；踢下线 / 禁用 / 改密通过 `token_version` 立即失效。
 2. **CORS 白名单**：生产环境应将 `app.use(cors())` 改为 `app.use(cors({ origin: '你的前端域名' }))`。
 3. **favicon**：默认使用 Google s2 服务，部分网络环境不可达时前端自动回退为首字母占位块（可后续改为可配置 provider）。
 4. 前端构建产物在 `client/dist/`，可由 Nginx 等静态服务器托管并将 `/api` 反向代理到后端 3001 端口。

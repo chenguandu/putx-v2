@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import * as api from '../api';
 import Brand from '../components/Brand';
+import { setAuth } from '../utils/auth';
 
 /**
  * 初始化页：首次打开创建管理员账号，成功后自动登录（AC-11 / AC-14）
@@ -23,9 +24,7 @@ export default function Setup() {
     setLoading(true);
     try {
       const res = await api.setupAdmin(username, password);
-      localStorage.setItem('token', res.data.token);
-      localStorage.setItem('role', res.data.admin.role);
-      localStorage.setItem('userId', String(res.data.admin.id));
+      setAuth(res.data);
       navigate('/', { replace: true });
     } catch (err: any) {
       setError(err?.message || '创建失败，请重试');
