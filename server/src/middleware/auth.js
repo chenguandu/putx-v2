@@ -44,20 +44,29 @@ export function requireAdmin(req, _res, next) {
   next();
 }
 
-/** 可选认证：有效 token 注入 req.user，无效则匿名（用于公开接口的可见性过滤） */
-export function optionalAuth(req, _res, next) {
+/**
+ * 可选认证：有效 token 注入 req.user，无效则匿名（用于公开接口的可见性过滤）。
+ * 若请求携带了 Bearer token 但未被接受，响应头返回 X-Auth-Status: invalid，
+ * 供前端识别"token 已失效"并自动续期重试（仍返回 200 匿名数据，不破坏旧客户端）。
+ */
+export function optionalAuth(req, res, next) {
   const header = req.headers.authorization || '';
   const token = header.startsWith('Bearer ') ? header.slice(7) : null;
   if (token) {
+    let accepted = false;
     try {
       const payload = jwt.verify(token, JWT_SECRET);
       const user = loadUser(payload);
       if (user && user.isActive && (payload.v ?? 0) === user.token_version) {
         req.user = user;
         touchOnline(user);
+        accepted = true;
       }
     } catch {
       /* 无效 token 视为匿名 */
+    }
+    if (!accepted) {
+      res.setHeader('X-Auth-Status', 'invalid');
     }
   }
   next();

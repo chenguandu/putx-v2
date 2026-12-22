@@ -9,7 +9,8 @@ import { ApiError } from './utils/errors.js';
 
 export const app = express();
 
-app.use(cors());
+// 允许跨域读取自定义响应头（公开接口携带无效 token 时返回 X-Auth-Status: invalid）
+app.use(cors({ exposedHeaders: ['X-Auth-Status'] }));
 app.use(express.json());
 
 // 健康检查

@@ -19,7 +19,7 @@ import WebsiteCard from '../components/WebsiteCard';
 import Brand from '../components/Brand';
 import LoginModal from '../components/LoginModal';
 import { isExtensionMode, getSiteBase, apiUrl } from '../config';
-import { clearAuth } from '../utils/auth';
+import { AUTH_CLEARED_EVENT, clearAuth } from '../utils/auth';
 
 function tabCls(active: boolean) {
   return `shrink-0 rounded-full px-4 py-1.5 text-sm transition ${
@@ -139,6 +139,16 @@ export default function Home() {
     ['name', '按名称'],
     ['createdAt', '按添加时间'],
   ];
+
+  // 登录态被清除（自动续期失败 / 登出）：同步回游客视图，隐藏手动排序并禁用拖拽
+  useEffect(() => {
+    const onAuthCleared = () => {
+      setLoggedIn(false);
+      setSort('visit');
+    };
+    window.addEventListener(AUTH_CLEARED_EVENT, onAuthCleared);
+    return () => window.removeEventListener(AUTH_CLEARED_EVENT, onAuthCleared);
+  }, []);
 
   useEffect(() => {
     api.getCategories().then((res) => setCategories(res.data)).catch(() => {});

@@ -24,6 +24,7 @@ const jwt = (await import('jsonwebtoken')).default;
 
 let token = '';
 let refreshToken = '';
+let rotatedRefreshToken = '';
 
 /**
  * 恢复 users 表自增序列（users.id 为 AUTOINCREMENT，删除后 id 不会复用）。
@@ -113,16 +114,39 @@ test('TC-A-08 登出接口正常（JWT 无状态，客户端负责丢弃 token�
   assert.equal(res.status, 200);
 });
 
-// ---------- refresh token 自动续期（无状态，固定 7 天） ----------
-test('TC-A-11 用 refreshToken 换取新 access token，新 token 可正常访问', async () => {
+// ---------- refresh token 自动续期（无状态，每次刷新重新签发） ----------
+test('TC-A-11 用 refreshToken 换取新 access token + 新 refreshToken，新 token 可正常访问', async () => {
   const res = await request(app).post('/api/auth/refresh').send({ refreshToken });
   assert.equal(res.status, 200);
   assert.equal(res.body.code, 0);
   const newToken = res.body.data.token;
+  const newRefreshToken = res.body.data.refreshToken;
   assert.ok(newToken, '应返回新的 access token');
-  assert.ok(!res.body.data.refreshToken, '不轮换 refreshToken（不返回新的）');
+  assert.ok(newRefreshToken, '应返回新的 refreshToken 供前端保存后续使用');
+
+  // 新 refreshToken 应为合法 refresh 令牌（refresh 密钥 + typ='refresh'）
+  const decoded = jwt.verify(newRefreshToken, REFRESH_SECRET);
+  assert.equal(decoded.typ, 'refresh');
+  const adminRow = db.prepare("SELECT id FROM users WHERE username = 'admin'").get();
+  assert.equal(decoded.id, adminRow.id);
+  rotatedRefreshToken = newRefreshToken;
 
   const me = await request(app).get('/api/auth/me').set('Authorization', `Bearer ${newToken}`);
+  assert.equal(me.status, 200);
+  assert.equal(me.body.data.username, 'admin');
+});
+
+test('TC-A-18 刷新返回的新 refreshToken 可用于后续刷新', async () => {
+  assert.ok(rotatedRefreshToken, '前置 TC-A-11 应已取得新 refreshToken');
+  const res = await request(app).post('/api/auth/refresh').send({ refreshToken: rotatedRefreshToken });
+  assert.equal(res.status, 200);
+  assert.equal(res.body.code, 0);
+  assert.ok(res.body.data.token, '应返回新的 access token');
+  assert.ok(res.body.data.refreshToken, '应再次返回新的 refreshToken');
+
+  const me = await request(app)
+    .get('/api/auth/me')
+    .set('Authorization', `Bearer ${res.body.data.token}`);
   assert.equal(me.status, 200);
   assert.equal(me.body.data.username, 'admin');
 });
@@ -226,6 +250,22 @@ test('TC-A-17 禁用用户后 refreshToken → 401/40102', async () => {
   const del = await request(app).delete(`/api/users/${tmpId}`).set('Authorization', `Bearer ${token}`);
   assert.equal(del.status, 200);
   restoreUserIdSequence();
+});
+
+test('TC-A-19 公开接口携带无效 token → 200 匿名数据且返回 X-Auth-Status: invalid', async () => {
+  const invalid = await request(app)
+    .get('/api/websites')
+    .set('Authorization', 'Bearer not-a-valid-token');
+  assert.equal(invalid.status, 200);
+  assert.equal(invalid.headers['x-auth-status'], 'invalid');
+
+  const anon = await request(app).get('/api/websites');
+  assert.equal(anon.status, 200);
+  assert.equal(anon.headers['x-auth-status'], undefined);
+
+  const ok = await request(app).get('/api/websites').set('Authorization', `Bearer ${token}`);
+  assert.equal(ok.status, 200);
+  assert.equal(ok.headers['x-auth-status'], undefined);
 });
 
 test('TC-S-03 未登录访问全部写接口 → 401', async () => {

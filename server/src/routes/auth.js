@@ -46,7 +46,7 @@ function userRow(user) {
 }
 
 /**
- * 签发 refresh token（无状态：固定 REFRESH_TTL，不轮换、不滑动、不落库）
+ * 签发 refresh token（无状态、不落库；每次刷新重新签发，有效期从签发时刻起算 REFRESH_TTL）
  * 与 access token 使用不同密钥（REFRESH_SECRET），并携带 typ='refresh' 双重隔离，
  * 避免 refresh token 被当作 access token 使用。
  */
@@ -176,8 +176,9 @@ router.post('/login', (req, res) => {
   throw new ApiError(401, 40101, '用户名或密码错误', { remainingAttempts: null });
 });
 
-// ===== 用 refresh token 换取新的 access token（不挂 requireAuth） =====
-// 无状态方案：固定 7 天有效期，不轮换、不滑动，仅返回新的 access token。
+// ===== 用 refresh token 换取新的 access token + 新的 refresh token（不挂 requireAuth） =====
+// 无状态方案：不落库；每次刷新同时签发新的 refresh token（有效期重新按 REFRESH_TTL 计算），
+// 前端需保存新 refresh token 供后续刷新使用。旧 refresh token 在自然过期前仍有效（不做服务端吊销）。
 // 用户被删除 / 禁用 / 被踢下线（token_version 变化）时立即失效。
 router.post('/refresh', (req, res) => {
   const refreshToken = req.body?.refreshToken;
@@ -213,7 +214,11 @@ router.post('/refresh', (req, res) => {
     throw new ApiError(401, 40100, '未登录或登录已过期');
   }
 
-  res.json({ code: 0, message: 'ok', data: { token: signToken(user) } });
+  res.json({
+    code: 0,
+    message: 'ok',
+    data: { token: signToken(user), refreshToken: signRefreshToken(user) },
+  });
 });
 
 // ===== 登出（JWT 无状态：客户端丢弃 token 即可） =====

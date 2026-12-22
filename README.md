@@ -109,7 +109,7 @@ docker compose up -d
    node src/index.js
    ```
    - `TOKEN_TTL`（可选，默认 `24h`）：access token 有效期。
-   - `REFRESH_TTL`（可选，默认 `7d`）：refresh token 有效期，access token 过期后前端自动用它换取新 token（固定有效期，不轮换、不滑动）。
+   - `REFRESH_TTL`（可选，默认 `7d`）：refresh token 有效期；access token 过期后前端自动用它换取新 token，每次刷新会同时返回新的 refresh token 并由前端保存，有效期从刷新时刻重新计算（无状态不落库，旧 refresh token 在自然过期前仍有效）。
    - `REFRESH_SECRET`（可选，默认 `${JWT_SECRET}:refresh`）：refresh token 独立签名密钥，与 access token 隔离。
    - 说明：登出为无状态，服务端不维护 refresh token 黑名单；踢下线 / 禁用 / 改密通过 `token_version` 立即失效。
 2. **CORS 白名单**：生产环境应将 `app.use(cors())` 改为 `app.use(cors({ origin: '你的前端域名' }))`。
